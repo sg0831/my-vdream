@@ -1,5 +1,6 @@
 """ATTD, LEAV, TASK, WLOG, files."""
 import calendar
+import re
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -20,7 +21,6 @@ from ..core import (
     CurrentUser,
     company_cm_ids,
     forbidden,
-    get_current_user,
     not_found,
     notify,
     ok,
@@ -43,6 +43,7 @@ from ..enums import EmploymentStatus, FilePurpose, HalfDayType, LeaveType, TaskP
 from ..enums import LeaveStatus as LS
 from ..enums import TaskStatus as TS
 from ..enums import WorkLogStatus as WS
+from ..labels import ko
 from ..ratelimit import limiter
 from ..schemas import In
 from ..storage import download_url, save_upload, verify_sig
@@ -50,7 +51,12 @@ from ..storage import download_url, save_upload, verify_sig
 router = APIRouter()
 
 
+MONTH_RE = re.compile(r"(19|20)\d{2}-(0[1-9]|1[0-2])")
+
+
 def month_range(month: str) -> tuple[date, date]:
+    if not MONTH_RE.fullmatch(month):
+        raise AppError("INVALID_MONTH", "월 형식은 YYYY-MM입니다.")
     y, m = map(int, month.split("-"))
     return date(y, m, 1), date(y, m, calendar.monthrange(y, m)[1])
 
@@ -60,6 +66,11 @@ def my_emp(db: Session, user: CurrentUser, active_only: bool = True) -> M.Employ
     if not e or (active_only and employment_status(e, today_kst()) != EmploymentStatus.ACTIVE):
         raise AppError("NOT_EMPLOYED", "재직 중인 기업이 없거나 아직 출근 시작일 전입니다.")
     return e
+
+
+def latest_emp(db: Session, worker_id: int) -> M.Employment | None:
+    """현재 재직이 없으면 가장 최근 재직. 퇴사자의 조회 전용 화면에 쓴다 (개요 6.9.3)."""
+    return current_employment(db, worker_id) or db.query(M.Employment).filter_by(worker_id=worker_id).order_by(M.Employment.start_date.desc()).first()
 
 
 def scoped_emps(db: Session, user: CurrentUser, employment_id: int | None = None) -> list[M.Employment]:
@@ -81,6 +92,14 @@ def approved_leave_for(db: Session, emp_id: int, d: date) -> M.LeaveRequest | No
                                            M.LeaveRequest.start_date <= d, M.LeaveRequest.end_date >= d).first()
 
 
+def late_minutes(c: M.EmploymentContract | None, d: date, check_in_at: datetime) -> int:
+    return max(0, int((check_in_at - kst_to_utc_naive(d, c.work_start_time)).total_seconds() // 60)) if c else 0
+
+
+def early_minutes(c: M.EmploymentContract | None, d: date, check_out_at: datetime) -> int:
+    return max(0, int((kst_to_utc_naive(d, c.work_end_time) - check_out_at).total_seconds() // 60)) if c else 0
+
+
 @router.get("/attendance/today")
 def today_summary(user: CurrentUser = Depends(require(WK)), db: Session = Depends(get_db)):
     e = current_employment(db, user.id)
@@ -89,7 +108,7 @@ def today_summary(user: CurrentUser = Depends(require(WK)), db: Session = Depend
     today = today_kst()
     rec = db.query(M.AttendanceRecord).filter_by(employment_id=e.id, work_date=today).first()
     tasks = db.query(M.Task).filter(M.Task.employment_id == e.id, M.Task.status != TS.CANCELLED).all()
-    todays = [t for t in tasks if t.status == TS.IN_PROGRESS or (t.status == TS.ASSIGNED and (t.due_date is None or t.due_date <= today + timedelta(days=1)))]
+    todays = [t for t in tasks if t.status == TS.IN_PROGRESS or (t.status == TS.ASSIGNED and (t.due_date is None or t.due_date <= today))]
     done_today = [t for t in tasks if t.completed_at and utc_naive_to_kst(t.completed_at).date() == today]
     wl = db.query(M.WorkLog).filter_by(employment_id=e.id, work_date=today).first()
     c = e.contract
@@ -110,10 +129,7 @@ def check_in(user: CurrentUser = Depends(require(WK)), db: Session = Depends(get
     c = e.contract
     leave = approved_leave_for(db, e.id, today)
     half = HalfDayType.AM if leave and leave.leave_type == LeaveType.HALF_DAY_AM else HalfDayType.PM if leave and leave.leave_type == LeaveType.HALF_DAY_PM else None
-    expected = kst_to_utc_naive(today, c.work_start_time)
-    if half == HalfDayType.AM:
-        expected += timedelta(hours=4)
-    late = max(0, int((now - expected).total_seconds() // 60))
+    late = late_minutes(c, today, now)  # 반차여도 판정 기준은 조정하지 않는다 (개요 6.5.6)
     rec = rec or M.AttendanceRecord(employment_id=e.id, work_date=today)
     rec.check_in_at, rec.late_minutes, rec.half_day_type = now, late, half
     rec.status = AT.LATE if late > 0 else AT.NORMAL
@@ -135,12 +151,11 @@ def check_out(user: CurrentUser = Depends(require(WK)), db: Session = Depends(ge
     if rec.check_out_at:
         raise AppError("ALREADY_CHECKED_OUT", "오늘은 이미 퇴근했습니다.")
     rec.check_out_at = now
-    if rec.half_day_type != HalfDayType.PM:
-        early = max(0, int((kst_to_utc_naive(today, e.contract.work_end_time) - now).total_seconds() // 60))
-        rec.early_leave_minutes = early
-        if early:
-            rec.status = AT.LATE_EARLY_LEAVE if rec.status == AT.LATE else AT.EARLY_LEAVE
-            notify(db, company_cm_ids(db, e.company_id), "ATTENDANCE_EARLY_LEAVE", "조퇴", f"{user.name} {early}분 조퇴", "/admin/attendance")
+    early = early_minutes(e.contract, today, now)
+    rec.early_leave_minutes = early
+    if early:
+        rec.status = AT.LATE_EARLY_LEAVE if rec.status == AT.LATE else AT.EARLY_LEAVE
+        notify(db, company_cm_ids(db, e.company_id), "ATTENDANCE_EARLY_LEAVE", "조퇴", f"{user.name} {early}분 조퇴", "/admin/attendance")
     wl = db.query(M.WorkLog).filter_by(employment_id=e.id, work_date=today).first()
     db.commit()
     return ok(att_out(rec) | {"workLogSubmitted": bool(wl and wl.status in (WS.SUBMITTED, WS.CONFIRMED))})
@@ -158,7 +173,10 @@ def att_reason(rid: int, body: ReasonsIn, user: CurrentUser = Depends(require(WK
         raise not_found("근태")
     if r.work_date != today_kst():
         raise AppError("PAST_RECORD", "사유는 당일에만 입력할 수 있습니다.")
-    r.worker_late_reason, r.worker_early_leave_reason = body.late_reason, body.early_leave_reason
+    if "late_reason" in body.model_fields_set:  # 보낸 항목만 바꾼다 (다른 사유를 지우지 않는다)
+        r.worker_late_reason = body.late_reason
+    if "early_leave_reason" in body.model_fields_set:
+        r.worker_early_leave_reason = body.early_leave_reason
     db.commit()
     return ok(att_out(r))
 
@@ -206,7 +224,7 @@ def month_days(db: Session, e: M.Employment, month: str) -> tuple[list[dict], di
 
 @router.get("/attendance/me")
 def my_attendance(month: str, user: CurrentUser = Depends(require(WK)), db: Session = Depends(get_db)):
-    e = current_employment(db, user.id) or db.query(M.Employment).filter_by(worker_id=user.id).order_by(M.Employment.start_date.desc()).first()
+    e = latest_emp(db, user.id)
     if not e:
         return ok({"days": [], "summary": None})
     days, s = month_days(db, e, month)
@@ -242,12 +260,23 @@ def correct(body: CorrectIn, user: CurrentUser = Depends(require(CM)), db: Sessi
     e = db.get(M.Employment, body.employment_id)
     if not e or e.company_id != user.company_id:
         raise forbidden()
-    r = db.query(M.AttendanceRecord).filter_by(employment_id=e.id, work_date=body.work_date).first() or M.AttendanceRecord(employment_id=e.id, work_date=body.work_date)
-    r.check_in_at = kst_to_utc_naive(body.work_date, body.check_in) if body.check_in else None
-    r.check_out_at = kst_to_utc_naive(body.work_date, body.check_out) if body.check_out else None
-    r.status, r.corrected_by, r.corrected_at, r.correction_note = body.status, user.id, utcnow(), body.note
+    d, note = body.work_date, body.note.strip()
+    if not note:
+        raise AppError("NOTE_REQUIRED", "정정 사유를 적어 주세요.")
+    if d > today_kst() or d < e.start_date or (e.end_date and d > e.end_date):
+        raise AppError("INVALID_DATE", "재직 기간 안의 오늘 이전 날짜만 정정할 수 있습니다.")
+    r = db.query(M.AttendanceRecord).filter_by(employment_id=e.id, work_date=d).first() or M.AttendanceRecord(employment_id=e.id, work_date=d)
+    # 입력하지 않은 시각은 기존 기록을 유지한다
+    check_in_at = kst_to_utc_naive(d, body.check_in) if body.check_in else r.check_in_at
+    check_out_at = kst_to_utc_naive(d, body.check_out) if body.check_out else r.check_out_at
+    if check_in_at and check_out_at and check_out_at <= check_in_at:
+        raise AppError("INVALID_TIME", "퇴근 시각은 출근 시각보다 늦어야 합니다.")
+    r.check_in_at, r.check_out_at = check_in_at, check_out_at
+    r.late_minutes = late_minutes(e.contract, d, check_in_at) if check_in_at else 0
+    r.early_leave_minutes = early_minutes(e.contract, d, check_out_at) if check_out_at else 0
+    r.status, r.corrected_by, r.corrected_at, r.correction_note = body.status, user.id, utcnow(), note
     db.add(r)
-    notify(db, [e.worker_id], "ATTENDANCE_CORRECTED", "근태 정정", f"{body.work_date} 근태가 정정되었습니다: {body.note}", "/m/attendance")
+    notify(db, [e.worker_id], "ATTENDANCE_CORRECTED", "근태 정정", f"{d} 근태가 정정되었습니다: {note}", "/m/attendance")
     db.commit()
     return ok(att_out(r))
 
@@ -261,8 +290,14 @@ def xlsx_response(wb, filename: str) -> StreamingResponse:
                              headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"})
 
 
-def fmt_kst(dt: datetime | None) -> str:
-    return utc_naive_to_kst(dt).strftime("%H:%M") if dt else ""
+def fmt_kst(dt: datetime | None, fmt: str = "%H:%M") -> str:
+    return utc_naive_to_kst(dt).strftime(fmt) if dt else ""
+
+
+def export_scope_name(db: Session, user: CurrentUser) -> str:
+    """엑셀 파일명의 기업명 (기술스펙 4.10). 매니저는 전체 기업을 내려받는다."""
+    c = db.get(M.Company, user.company_id) if user.company_id else None
+    return c.name if c else "전체"
 
 
 @router.get("/attendance/export.xlsx")
@@ -278,13 +313,15 @@ def attendance_xlsx(month: str, user: CurrentUser = Depends(require(CM, VM)), db
         if e.start_date > end or (e.end_date and e.end_date < start):
             continue
         days, s = month_days(db, e, month)
+        recs = {r.work_date.isoformat(): r for r in db.query(M.AttendanceRecord).filter(M.AttendanceRecord.employment_id == e.id,
+                                                                                        M.AttendanceRecord.work_date.between(start, end))}
         for d in days:
-            r = d["record"]
-            ws1.append([e.worker.name, e.company.name, d["date"], "Y" if d["isWorkday"] else "", d["status"] or "",
-                        r["checkInAt"][11:16] if r and r["checkInAt"] else "", r["checkOutAt"][11:16] if r and r["checkOutAt"] else "",
-                        r["lateMinutes"] if r else "", r["earlyLeaveMinutes"] if r else "", r["correctionNote"] or "" if r else ""])
+            r = recs.get(d["date"])
+            ws1.append([e.worker.name, e.company.name, d["date"], "Y" if d["isWorkday"] else "", ko(d["status"]),
+                        fmt_kst(r.check_in_at) if r else "", fmt_kst(r.check_out_at) if r else "",
+                        r.late_minutes if r else "", r.early_leave_minutes if r else "", (r.correction_note or "") if r else ""])
         ws2.append([e.worker.name, e.company.name, s["workdays"], s["attended"], s["late"], s["earlyLeave"], s["absent"], s["leaveDays"]])
-    return xlsx_response(wb, f"근태_{month}.xlsx")
+    return xlsx_response(wb, f"근태_{export_scope_name(db, user)}_{month.replace('-', '')}.xlsx")
 
 
 # ---------------- LEAVES ----------------
@@ -292,12 +329,18 @@ def leave_out(lv: M.LeaveRequest) -> dict:
     return ser(lv, workerName=lv.employment.worker.name)
 
 
+DEDUCTED_LEAVE_TYPES = (LeaveType.ANNUAL, LeaveType.HALF_DAY_AM, LeaveType.HALF_DAY_PM)
+
+
 def leave_balance(db: Session, e: M.Employment, year: int) -> dict:
+    """remaining은 승인분만 뺀 값, pending은 승인 대기 중인 연차·반차 일수."""
     g = db.query(M.LeaveGrant).filter_by(employment_id=e.id, year=year).first()
     granted = float(g.granted_days) if g else float(e.contract.annual_leave_days or 0) if e.contract else 0.0
-    used = sum(float(lv.days) for lv in db.query(M.LeaveRequest).filter(M.LeaveRequest.employment_id == e.id, M.LeaveRequest.status == LS.APPROVED,
-               M.LeaveRequest.leave_type.in_([LeaveType.ANNUAL, LeaveType.HALF_DAY_AM, LeaveType.HALF_DAY_PM])) if lv.start_date.year == year)
-    return {"year": year, "granted": granted, "used": used, "remaining": granted - used}
+    rows = [lv for lv in db.query(M.LeaveRequest).filter(M.LeaveRequest.employment_id == e.id, M.LeaveRequest.status.in_([LS.APPROVED, LS.PENDING]),
+                                                         M.LeaveRequest.leave_type.in_(DEDUCTED_LEAVE_TYPES)) if lv.start_date.year == year]
+    used = sum(float(lv.days) for lv in rows if lv.status == LS.APPROVED)
+    pending = sum(float(lv.days) for lv in rows if lv.status == LS.PENDING)
+    return {"year": year, "granted": granted, "used": used, "pending": pending, "remaining": granted - used}
 
 
 @router.get("/leaves/me")
@@ -326,8 +369,16 @@ def request_leave(body: LeaveIn, user: CurrentUser = Depends(require(WK)), db: S
     days = Decimal("0.5") if half else Decimal(sum(1 for i in range((end - body.start_date).days + 1) if is_workday(e.contract, body.start_date + timedelta(i))))
     if days == 0:
         raise AppError("NO_WORKDAY", "선택한 기간에 근무일이 없습니다.")
-    if body.leave_type in (LeaveType.ANNUAL, LeaveType.HALF_DAY_AM, LeaveType.HALF_DAY_PM) and leave_balance(db, e, body.start_date.year)["remaining"] < float(days):
-        raise AppError("INSUFFICIENT_LEAVE", "잔여 연차가 부족합니다.")
+    if body.start_date < e.start_date:
+        raise AppError("INVALID_RANGE", "출근 시작일 이후 날짜만 신청할 수 있습니다.")
+    overlap = db.query(M.LeaveRequest).filter(M.LeaveRequest.employment_id == e.id, M.LeaveRequest.status.in_([LS.PENDING, LS.APPROVED]),
+                                              M.LeaveRequest.start_date <= end, M.LeaveRequest.end_date >= body.start_date).first()
+    if overlap:
+        raise AppError("LEAVE_OVERLAP", "같은 기간에 이미 신청했거나 승인된 휴가가 있습니다.")
+    if body.leave_type in DEDUCTED_LEAVE_TYPES:
+        bal = leave_balance(db, e, body.start_date.year)
+        if bal["remaining"] - bal["pending"] < float(days):  # 승인 대기 중인 신청도 잔여에서 뺀다
+            raise AppError("INSUFFICIENT_LEAVE", "잔여 연차가 부족합니다. 승인 대기 중인 신청도 포함해 계산합니다.")
     lv = M.LeaveRequest(employment_id=e.id, leave_type=body.leave_type, start_date=body.start_date, end_date=end, days=days, reason=body.reason)
     db.add(lv)
     notify(db, company_cm_ids(db, e.company_id), "LEAVE_REQUESTED", "휴가 신청", f"{user.name} {body.start_date}~{end} ({days}일)", "/admin/leaves")
@@ -370,6 +421,8 @@ def _get_leave(db: Session, lid: int, user: CurrentUser, status: LS) -> M.LeaveR
 @router.post("/leaves/{lid}/approve")
 def approve_leave(lid: int, user: CurrentUser = Depends(require(CM)), db: Session = Depends(get_db)):
     lv = _get_leave(db, lid, user, LS.PENDING)
+    if lv.leave_type in DEDUCTED_LEAVE_TYPES and leave_balance(db, lv.employment, lv.start_date.year)["remaining"] < float(lv.days):
+        raise AppError("INSUFFICIENT_LEAVE", "잔여 연차가 부족해 승인할 수 없습니다.")
     lv.status, lv.reviewed_by, lv.reviewed_at = LS.APPROVED, user.id, utcnow()
     notify(db, [lv.employment.worker_id], "LEAVE_APPROVED", "휴가 승인", f"{lv.start_date}~{lv.end_date} 휴가가 승인되었습니다.", "/m/more/leaves")
     db.commit()
@@ -378,6 +431,8 @@ def approve_leave(lid: int, user: CurrentUser = Depends(require(CM)), db: Sessio
 
 @router.post("/leaves/{lid}/reject")
 def reject_leave(lid: int, body: ReviewIn, user: CurrentUser = Depends(require(CM)), db: Session = Depends(get_db)):
+    if not (body.note or "").strip():
+        raise AppError("NOTE_REQUIRED", "반려 사유를 적어 주세요.")
     lv = _get_leave(db, lid, user, LS.PENDING)
     lv.status, lv.reviewed_by, lv.reviewed_at, lv.review_note = LS.REJECTED, user.id, utcnow(), body.note
     notify(db, [lv.employment.worker_id], "LEAVE_REJECTED", "휴가 반려", body.note or "", "/m/more/leaves")
@@ -389,9 +444,14 @@ def reject_leave(lid: int, body: ReviewIn, user: CurrentUser = Depends(require(C
 def cancel_leave(lid: int, body: ReviewIn, user: CurrentUser = Depends(require(CM)), db: Session = Depends(get_db)):
     lv = _get_leave(db, lid, user, LS.APPROVED)
     lv.status, lv.review_note = LS.CANCELLED, body.note
+    for rec in db.query(M.AttendanceRecord).filter_by(leave_request_id=lv.id):  # 근태 반영 해제 (LEAV-005)
+        rec.half_day_type, rec.leave_request_id = None, None
     notify(db, [lv.employment.worker_id], "LEAVE_CANCELLED", "휴가 취소", body.note or "", "/m/more/leaves")
     db.commit()
     return ok(leave_out(lv))
+
+
+MAX_ANNUAL_LEAVE_DAYS = 40
 
 
 class GrantIn(In):
@@ -406,6 +466,8 @@ def grant(body: GrantIn, user: CurrentUser = Depends(require(CM)), db: Session =
     if not e or e.company_id != user.company_id:
         raise forbidden()
     g = db.query(M.LeaveGrant).filter_by(employment_id=e.id, year=body.year).first() or M.LeaveGrant(employment_id=e.id, year=body.year, created_by=user.id)
+    if not 0 <= body.granted_days <= MAX_ANNUAL_LEAVE_DAYS:
+        raise AppError("INVALID_DAYS", f"부여 일수는 0~{MAX_ANNUAL_LEAVE_DAYS}일입니다.")
     g.granted_days = body.granted_days
     db.add(g)
     db.commit()
@@ -438,11 +500,20 @@ def get_task(db: Session, tid: int, user: CurrentUser) -> M.Task:
     return t
 
 
+def ensure_working(t: M.Task) -> None:
+    """근로자는 재직중일 때만 업무 상태를 바꿀 수 있다 (DB 정의서 규칙 6)."""
+    st = employment_status(t.employment, today_kst())
+    if st == EmploymentStatus.RESIGNED:
+        raise AppError("EMPLOYMENT_ENDED", "재직이 종료된 업무입니다.")
+    if st == EmploymentStatus.PENDING:
+        raise AppError("NOT_STARTED", "출근 시작일부터 업무를 진행할 수 있습니다.")
+
+
 @router.get("/tasks")
-def tasks(status: TS | None = None, employment_id: int | None = None, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def tasks(status: TS | None = None, employment_id: int | None = None, user: CurrentUser = Depends(require(WK, CM, VM)), db: Session = Depends(get_db)):
     q = db.query(M.Task)
     if user.role == WK:
-        e = current_employment(db, user.id)
+        e = latest_emp(db, user.id)
         if not e:
             return ok([])
         q = q.filter(M.Task.employment_id == e.id)
@@ -459,7 +530,7 @@ def tasks(status: TS | None = None, employment_id: int | None = None, user: Curr
 
 
 @router.get("/tasks/{tid}")
-def task_detail(tid: int, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def task_detail(tid: int, user: CurrentUser = Depends(require(WK, CM, VM)), db: Session = Depends(get_db)):
     t = get_task(db, tid, user)
     entries = db.query(M.WorkLogEntry, M.WorkLog.work_date).join(M.WorkLog).filter(M.WorkLogEntry.task_id == t.id).order_by(M.WorkLog.work_date).all()
     return ok(task_out(t) | {"logEntries": [ser(en, workDate=d) for en, d in entries]})
@@ -506,6 +577,7 @@ class NoteIn(In):
 @router.post("/tasks/{tid}/start")
 def start_task(tid: int, user: CurrentUser = Depends(require(WK)), db: Session = Depends(get_db)):
     t = get_task(db, tid, user)
+    ensure_working(t)
     if t.status != TS.ASSIGNED:
         raise AppError("INVALID_TRANSITION", "배정됨 상태에서만 시작할 수 있습니다.")
     _move(t, TS.IN_PROGRESS, user)
@@ -517,8 +589,7 @@ def start_task(tid: int, user: CurrentUser = Depends(require(WK)), db: Session =
 @router.post("/tasks/{tid}/complete")
 def complete_task(tid: int, body: NoteIn, user: CurrentUser = Depends(require(WK)), db: Session = Depends(get_db)):
     t = get_task(db, tid, user)
-    if employment_status(t.employment, today_kst()) == EmploymentStatus.RESIGNED:
-        raise AppError("EMPLOYMENT_ENDED", "재직이 종료된 업무입니다.")
+    ensure_working(t)
     _move(t, TS.COMPLETED, user)
     t.completed_at, t.completion_note = utcnow(), body.note
     notify(db, company_cm_ids(db, t.company_id), "TASK_COMPLETED", "업무 완료", f"{user.name} · {t.title}", f"/admin/tasks/{t.id}")
@@ -529,6 +600,8 @@ def complete_task(tid: int, body: NoteIn, user: CurrentUser = Depends(require(WK
 @router.post("/tasks/{tid}/cancel")
 def cancel_task(tid: int, body: NoteIn, user: CurrentUser = Depends(require(CM)), db: Session = Depends(get_db)):
     t = get_task(db, tid, user)
+    if not (body.note or "").strip():
+        raise AppError("NOTE_REQUIRED", "취소 사유를 적어 주세요.")
     _move(t, TS.CANCELLED, user)
     t.cancel_reason = body.note
     notify(db, [t.employment.worker_id], "TASK_CANCELLED", "업무 취소", t.title, f"/m/tasks/{t.id}")
@@ -539,9 +612,14 @@ def cancel_task(tid: int, body: NoteIn, user: CurrentUser = Depends(require(CM))
 @router.post("/tasks/{tid}/reopen")
 def reopen_task(tid: int, body: NoteIn, user: CurrentUser = Depends(require(CM, WK)), db: Session = Depends(get_db)):
     t = get_task(db, tid, user)
-    if user.role == WK and (not t.completed_at or utc_naive_to_kst(t.completed_at).date() != today_kst()):
-        raise AppError("REOPEN_NOT_ALLOWED", "완료한 당일에만 되돌릴 수 있습니다.")
+    if user.role == WK:
+        ensure_working(t)
+        if not t.completed_at or utc_naive_to_kst(t.completed_at).date() != today_kst():
+            raise AppError("REOPEN_NOT_ALLOWED", "완료한 당일에만 되돌릴 수 있습니다.")
+    elif not (body.note or "").strip():
+        raise AppError("NOTE_REQUIRED", "재오픈 사유를 적어 주세요.")
     _move(t, TS.IN_PROGRESS, user)
+    t.completed_at = None  # 되돌린 업무는 완료 집계에서 뺀다
     if user.role == CM:
         notify(db, [t.employment.worker_id], "TASK_REOPENED", "업무 재오픈", f"{t.title}: {body.note or ''}", f"/m/tasks/{t.id}")
     db.commit()
@@ -558,6 +636,7 @@ def wl_out(w: M.WorkLog) -> dict:
 
 
 def recalc_task_minutes(db: Session, task_ids: set[int]) -> None:
+    db.flush()
     for tid in task_ids:
         total = sum(en.minutes for en in db.query(M.WorkLogEntry).join(M.WorkLog).filter(M.WorkLogEntry.task_id == tid,
                     M.WorkLog.status.in_([WS.SUBMITTED, WS.CONFIRMED, WS.RETURNED])))
@@ -579,7 +658,7 @@ def _my_log(db: Session, user: CurrentUser, d: date, create: bool) -> tuple[M.Em
 
 @router.get("/work-logs/me")
 def my_logs(month: str, user: CurrentUser = Depends(require(WK)), db: Session = Depends(get_db)):
-    e = current_employment(db, user.id)
+    e = latest_emp(db, user.id)
     if not e:
         return ok([])
     start, end = month_range(month)
@@ -596,7 +675,10 @@ def my_logs(month: str, user: CurrentUser = Depends(require(WK)), db: Session = 
 
 @router.get("/work-logs/me/{d}")
 def my_log(d: date, user: CurrentUser = Depends(require(WK)), db: Session = Depends(get_db)):
-    e, w = _my_log(db, user, d, False)
+    e = latest_emp(db, user.id)  # 퇴사 후에도 조회는 가능
+    if not e:
+        raise AppError("NOT_EMPLOYED", "재직 기록이 없습니다.")
+    w = db.query(M.WorkLog).filter_by(employment_id=e.id, work_date=d).first()
     tasks = db.query(M.Task).filter(M.Task.employment_id == e.id, M.Task.status != TS.CANCELLED).order_by(M.Task.status, M.Task.due_date).all()
     return ok({"log": wl_out(w) if w else None, "tasks": [{"id": t.id, "title": t.title, "status": t.status.value} for t in tasks]})
 
@@ -606,6 +688,9 @@ class EntryIn(In):
     title: str
     content: str
     minutes: int
+
+
+MAX_ENTRY_MINUTES = 24 * 60
 
 
 class WorkLogIn(In):
@@ -620,13 +705,20 @@ def save_log(d: date, body: WorkLogIn, user: CurrentUser = Depends(require(WK)),
     if w.status == WS.CONFIRMED:
         raise AppError("WORK_LOG_ALREADY_CONFIRMED", "확인된 업무일지는 수정할 수 없습니다.")
     valid = {t.id for t in db.query(M.Task).filter(M.Task.employment_id == e.id, M.Task.status != TS.CANCELLED)}
+    for en in body.entries:
+        if en.task_id and en.task_id not in valid:
+            raise AppError("INVALID_TASK", "선택할 수 없는 업무입니다.")
+        if not en.title.strip() or not 0 <= en.minutes <= MAX_ENTRY_MINUTES:
+            raise AppError("INVALID_ENTRY", "업무명과 소요 시간(0~24시간)을 확인해 주세요.")
+    old_task_ids = {en.task_id for en in w.entries if en.task_id}
     w.summary, w.issues = body.summary, body.issues
     w.entries.clear()
     db.flush()
     for i, en in enumerate(body.entries):
-        if en.task_id and en.task_id not in valid:
-            raise AppError("INVALID_TASK", "선택할 수 없는 업무입니다.")
-        w.entries.append(M.WorkLogEntry(task_id=en.task_id, title=en.title, content=en.content, minutes=max(0, en.minutes), sort_order=i))
+        w.entries.append(M.WorkLogEntry(task_id=en.task_id, title=en.title, content=en.content, minutes=en.minutes, sort_order=i))
+    if w.status != WS.DRAFT:  # 제출된 일지를 고치면 합계와 업무 누적 시간도 맞춘다
+        w.total_minutes = sum(en.minutes for en in w.entries)
+        recalc_task_minutes(db, old_task_ids | {en.task_id for en in w.entries if en.task_id})
     db.commit()
     return ok(wl_out(w))
 
@@ -709,11 +801,10 @@ def missing_logs(month: str, user: CurrentUser = Depends(require(CM, VM)), db: S
     return ok(out)
 
 
-@router.get("/work-logs/stats")
-def log_stats(month: str, user: CurrentUser = Depends(require(CM, VM)), db: Session = Depends(get_db)):
+def month_stats(db: Session, user: CurrentUser, month: str, employment_id: int | None = None) -> list[dict]:
     start, end = month_range(month)
     out = []
-    for e in scoped_emps(db, user):
+    for e in scoped_emps(db, user, employment_id):
         if e.start_date > end or (e.end_date and e.end_date < start):
             continue
         attended = db.query(M.AttendanceRecord).filter(M.AttendanceRecord.employment_id == e.id, M.AttendanceRecord.work_date.between(start, end),
@@ -729,11 +820,16 @@ def log_stats(month: str, user: CurrentUser = Depends(require(CM, VM)), db: Sess
                     "submitRate": round(len(submitted) / attended * 100) if attended else 0,
                     "totalMinutes": sum(w.total_minutes for w in submitted),
                     "topTasks": [{"title": k, "minutes": v} for k, v in sorted(by_task.items(), key=lambda x: -x[1])[:5]]})
-    return ok(out)
+    return out
+
+
+@router.get("/work-logs/stats")
+def log_stats(month: str, user: CurrentUser = Depends(require(CM, VM)), db: Session = Depends(get_db)):
+    return ok(month_stats(db, user, month))
 
 
 @router.get("/work-logs/export.xlsx")
-def logs_xlsx(month: str, user: CurrentUser = Depends(require(CM, VM)), db: Session = Depends(get_db)):
+def logs_xlsx(month: str, employment_id: int | None = None, user: CurrentUser = Depends(require(CM, VM)), db: Session = Depends(get_db)):
     from openpyxl import Workbook
     wb = Workbook()
     ws = wb.active
@@ -742,15 +838,22 @@ def logs_xlsx(month: str, user: CurrentUser = Depends(require(CM, VM)), db: Sess
     q = db.query(M.WorkLog).filter(M.WorkLog.work_date.between(*month_range(month)), M.WorkLog.status != WS.DRAFT)
     if user.role == CM:
         q = q.filter(M.WorkLog.company_id == user.company_id)
+    if employment_id:
+        q = q.filter(M.WorkLog.employment_id == employment_id)
     for w in q.order_by(M.WorkLog.work_date):
         for en in w.entries:
             ws.append([w.employment.worker.name, w.employment.company.name, w.work_date.isoformat(), en.title, "Y" if en.task_id else "",
-                       en.content, en.minutes, w.status.value, fmt_kst(w.submitted_at), fmt_kst(w.reviewed_at)])
-    return xlsx_response(wb, f"업무일지_{month}.xlsx")
+                       en.content, en.minutes, ko(w.status.value), fmt_kst(w.submitted_at, "%Y-%m-%d %H:%M"), fmt_kst(w.reviewed_at, "%Y-%m-%d %H:%M")])
+    ws2 = wb.create_sheet("월 통계")
+    ws2.append(["근로자", "출근일", "제출일", "확인일", "제출률(%)", "총 소요(분)", "소요 시간 상위 업무"])
+    for st in month_stats(db, user, month, employment_id):
+        ws2.append([st["workerName"], st["attended"], st["submitted"], st["confirmed"], st["submitRate"], st["totalMinutes"],
+                    ", ".join(f"{t['title']}({t['minutes']}분)" for t in st["topTasks"])])
+    return xlsx_response(wb, f"업무일지_{export_scope_name(db, user)}_{month.replace('-', '')}.xlsx")
 
 
 @router.get("/work-logs/{wid}")
-def log_detail(wid: int, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def log_detail(wid: int, user: CurrentUser = Depends(require(WK, CM, VM)), db: Session = Depends(get_db)):
     return ok(wl_out(get_log(db, wid, user)))
 
 
@@ -793,7 +896,7 @@ def unconfirm_log(wid: int, user: CurrentUser = Depends(require(CM)), db: Sessio
 
 # ---------------- FILES ----------------
 @router.get("/files/{fid}/url")
-def file_url(fid: int, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def file_url(fid: int, user: CurrentUser = Depends(require(WK, CM, VM)), db: Session = Depends(get_db)):
     f = db.get(M.File, fid)
     if not f:
         raise not_found("파일")

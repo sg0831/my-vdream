@@ -12,10 +12,10 @@ import MenuIcon from '@mui/icons-material/Menu'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import { api, del, errMsg, get, openFile, post, put } from '../../api'
 import { useAuth } from '../../auth'
-import { hm, kst, L, lb, ym, ymd } from '../../labels'
+import { daysKo, hm, kst, L, lb, lbIn, type LabelScope, ym, ymd } from '../../labels'
 import type { LeaveIn } from '../../api-types'
 import { MessageCompose, MessageDetail, MessagesPage, NoticesPage, NotificationsPage } from '../../shared'
-import { BackLink, Empty, Loading, PageTitle, PhoneFrame, Section, Status, StatusChip, ThemeToggle, UnreadBadges, useAct, useQ } from '../../ui'
+import { BackLink, Empty, Loading, PageTitle, PhoneFrame, RoleSwitcher, Section, Status, StatusChip, ThemeToggle, UnreadBadges, useAct, useQ } from '../../ui'
 
 const TABS = [['/m', '홈', <HomeIcon />], ['/m/tasks', '업무', <ChecklistIcon />], ['/m/log', '일지', <EditNoteIcon />],
   ['/m/attendance', '근태', <EventAvailableIcon />], ['/m/more', '더보기', <MenuIcon />]] as const
@@ -27,7 +27,7 @@ function MobileLayout({ onToggleTheme }: { onToggleTheme: () => void }) {
   const cur = [...TABS].reverse().find(([p]) => loc.pathname === p || (p !== '/m' && loc.pathname.startsWith(p)))?.[0] ?? '/m'
   return (
     <PhoneFrame>
-      <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 'inherit' }}>
+      <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
         <AppBar position="static" color="primary" elevation={0}>
           <Toolbar sx={{ minHeight: 56 }}>
             <Typography sx={{ flex: 1, fontWeight: 800 }}>my-vdream</Typography>
@@ -76,11 +76,14 @@ function Home() {
           {rec?.checkInAt && (
             <Typography sx={{ mt: 1 }} role="note">출근 {kst(rec.checkInAt, false)}{rec.checkOutAt ? ` · 퇴근 ${kst(rec.checkOutAt, false)}` : ''} · <StatusChip value={rec.status} /></Typography>
           )}
+          {/* 출퇴근 직후 대화상자를 닫았어도 당일에는 사유를 남길 수 있다 */}
+          {rec?.lateMinutes > 0 && !rec.workerLateReason && <Button size="small" onClick={() => setReason('late')}>지각 사유 남기기</Button>}
+          {rec?.earlyLeaveMinutes > 0 && !rec.workerEarlyLeaveReason && <Button size="small" onClick={() => setReason('early')}>조퇴 사유 남기기</Button>}
           <Status msg={a.msg} />
           <Section title="오늘 할 일" action={<Button onClick={() => nav('/m/tasks')}>전체 보기</Button>}>
             {d.todoTasks.length ? d.todoTasks.slice(0, 3).map((t: any) => (
               <Card key={t.id} variant="outlined" sx={{ mb: 1 }}>
-                <CardActionArea onClick={() => nav(`/m/tasks/${t.id}`)} aria-label={`업무 ${t.title}, ${lb(t.status)}, 우선순위 ${lb(t.priority)}${t.overdue ? ', 기한 초과' : ''}`}>
+                <CardActionArea onClick={() => nav(`/m/tasks/${t.id}`)} aria-label={`업무 ${t.title}, ${lb(t.status)}, 우선순위 ${lbIn('priority', t.priority)}${t.overdue ? ', 기한 초과' : ''}`}>
                   <CardContent sx={{ py: 1.5 }}>
                     <Typography sx={{ fontWeight: 700 }}>{t.title}</Typography>
                     <Stack direction="row" spacing={1} sx={{ mt: 0.5 }}><StatusChip value={t.status} />{t.priority === 'HIGH' && <Chip size="small" label="우선순위 높음" />}{t.overdue && <StatusChip value="ABSENT" label="기한 초과" />}</Stack>
@@ -110,10 +113,10 @@ function ReasonDialog({ kind, recordId, onClose }: { kind: 'late' | 'early' | nu
   return (
     <Dialog open={!!kind} onClose={onClose} fullWidth>
       <DialogTitle>{kind === 'late' ? '지각 사유' : '조퇴 사유'}를 남길 수 있어요</DialogTitle>
-      <DialogContent><TextField autoFocus fullWidth multiline label="사유 (선택)" value={v} onChange={(e) => setV(e.target.value)} sx={{ mt: 1 }} /></DialogContent>
+      <DialogContent><TextField autoFocus fullWidth multiline label="사유" value={v} onChange={(e) => setV(e.target.value)} sx={{ mt: 1 }} /></DialogContent>
       <DialogActions>
         <Button onClick={onClose}>나중에</Button>
-        <Button variant="contained" onClick={async () => { await a.run(() => api.patch(`/attendance/${recordId}/reason`, kind === 'late' ? { lateReason: v } : { earlyLeaveReason: v })); onClose() }}>저장</Button>
+        <Button variant="contained" disabled={!v.trim()} onClick={async () => { await a.run(() => api.patch(`/attendance/${recordId}/reason`, kind === 'late' ? { lateReason: v } : { earlyLeaveReason: v })); setV(''); onClose() }}>저장</Button>
       </DialogActions>
     </Dialog>
   )
@@ -139,7 +142,7 @@ function Tasks() {
       {rows.map((t, i) => (
         <Card key={t.id} variant="outlined" sx={{ mb: 1 }}>
           <CardActionArea onClick={() => nav(`/m/tasks/${t.id}`)}
-            aria-label={`${i + 1}번째 업무, ${t.title}, 우선순위 ${lb(t.priority)}, ${t.dueDate ? `기한 ${t.dueDate}` : '기한 없음'}, ${lb(t.status)}${t.overdue ? ', 기한 초과' : ''}`}>
+            aria-label={`${i + 1}번째 업무, ${t.title}, 우선순위 ${lbIn('priority', t.priority)}, ${t.dueDate ? `기한 ${t.dueDate}` : '기한 없음'}, ${lb(t.status)}${t.overdue ? ', 기한 초과' : ''}`}>
             <CardContent sx={{ py: 1.5 }}>
               <Typography sx={{ fontWeight: 700 }}>{t.title}</Typography>
               <Stack direction="row" spacing={1} sx={{ mt: 0.5 }} alignItems="center">
@@ -169,19 +172,19 @@ function TaskDetail() {
       {t && (
         <>
           <PageTitle>{t.title}</PageTitle>
-          <Stack direction="row" spacing={1} sx={{ mb: 2 }}><StatusChip value={t.status} /><Chip size="small" label={`우선순위 ${lb(t.priority)}`} />{t.overdue && <StatusChip value="ABSENT" label="기한 초과" />}</Stack>
+          <Stack direction="row" spacing={1} sx={{ mb: 2 }}><StatusChip value={t.status} /><Chip size="small" label={`우선순위 ${lbIn('priority', t.priority)}`} />{t.overdue && <StatusChip value="ABSENT" label="기한 초과" />}</Stack>
           <Typography sx={{ whiteSpace: 'pre-wrap', mb: 2 }}>{t.description || '내용 없음'}</Typography>
           <Typography color="text.secondary">기한 {t.dueDate ?? '없음'} · 누적 기록 {hm(t.totalMinutes)}</Typography>
           {t.employmentEnded && <Alert severity="info" sx={{ mt: 1 }}>재직이 종료된 업무입니다.</Alert>}
           <Stack spacing={1.5} sx={{ mt: 3 }}>
-            {t.status === 'ASSIGNED' && <Button variant="contained" sx={BIG} onClick={() => a.run(() => post(`/tasks/${t.id}/start`), '업무를 시작했습니다.')}>시작하기</Button>}
+            {t.status === 'ASSIGNED' && !t.employmentEnded && <Button variant="contained" sx={BIG} onClick={() => a.run(() => post(`/tasks/${t.id}/start`), '업무를 시작했습니다.')}>시작하기</Button>}
             {['ASSIGNED', 'IN_PROGRESS'].includes(t.status) && !t.employmentEnded && (
               <>
                 <TextField label="완료 메모 (선택)" value={note} onChange={(e) => setNote(e.target.value)} />
                 <Button variant="contained" color="success" sx={BIG} onClick={() => a.run(() => post(`/tasks/${t.id}/complete`, { note }), '업무를 완료했습니다. 담당자에게 알렸어요.')}>완료하기</Button>
               </>
             )}
-            {t.status === 'COMPLETED' && <Button onClick={() => a.run(() => post(`/tasks/${t.id}/reopen`, {}), '진행중으로 되돌렸습니다.')}>완료 되돌리기 (당일만)</Button>}
+            {t.status === 'COMPLETED' && !t.employmentEnded && <Button onClick={() => a.run(() => post(`/tasks/${t.id}/reopen`, {}), '진행중으로 되돌렸습니다.')}>완료 되돌리기 (당일만)</Button>}
             <Button variant="outlined" onClick={() => nav(`/m/log?task=${t.id}`)}>업무일지에 추가</Button>
           </Stack>
           <Status msg={a.msg} />
@@ -273,7 +276,7 @@ function WorkLog() {
             {!locked && <Button component="label" variant="outlined">파일 첨부<input hidden type="file" onChange={(e) => upload(e.target.files?.[0])} /></Button>}
           </Section>
           {!locked && (
-            <Stack spacing={1.5}>
+            <Stack spacing={1.5} sx={{ mb: 2 }}>
               <Button variant="outlined" sx={BIG} disabled={a.busy} onClick={save}>임시저장</Button>
               <Button variant="contained" sx={BIG} disabled={a.busy || !entries.length || entries.some((e) => !e.title || !e.content)} onClick={submit}>
                 {log?.status === 'SUBMITTED' || log?.status === 'RETURNED' ? '다시 제출하기' : '제출하기'}
@@ -328,7 +331,12 @@ function More() {
     <Box>
       <PageTitle>더보기</PageTitle>
       <List>{MORE.map(([p, l]) => <ListItemButton key={p} divider onClick={() => nav(`/m/more/${p}`)} sx={{ minHeight: 56 }}><ListItemText primary={l} /></ListItemButton>)}</List>
-      <Button fullWidth sx={{ mt: 2 }} onClick={() => { logout(); nav('/') }}>로그아웃</Button>
+      {/* 실제 휴대폰에서는 프레임 옆 안내가 없으므로 여기서 역할 전환과 처음 화면 이동을 제공한다 */}
+      <Stack spacing={1} sx={{ mt: 2 }}>
+        <RoleSwitcher />
+        <Button fullWidth variant="outlined" onClick={() => nav('/')}>처음 화면으로</Button>
+        <Button fullWidth onClick={() => { logout(); nav('/') }}>로그아웃</Button>
+      </Stack>
     </Box>
   )
 }
@@ -385,7 +393,7 @@ export function ResumeEditor({ workerId, compact }: { workerId: number; compact?
       <TextField label="자기소개" multiline minRows={3} value={f.introduction ?? ''} onChange={set('introduction')} />
       <RowsEditor title="학력" rows={f.educations} onChange={(v) => setF({ ...f, educations: v })}
         blank={{ startDate: '', endDate: '', institution: '', type: 'HIGH', status: 'GRADUATED', major: '' }}
-        fields={[['institution', '기관명'], ['type', '구분', ['ELEMENTARY', 'MIDDLE', 'HIGH', 'UNIVERSITY', 'GRADUATE', 'VOCATIONAL']], ['status', '상태', ['ENROLLED', 'GRADUATED', 'DROPPED_OUT', 'COMPLETED']],
+        fields={[['institution', '기관명'], ['type', '구분', ['ELEMENTARY', 'MIDDLE', 'HIGH', 'UNIVERSITY', 'GRADUATE', 'VOCATIONAL'], 'educationType'], ['status', '상태', ['ENROLLED', 'GRADUATED', 'DROPPED_OUT', 'COMPLETED'], 'educationStatus'],
           ['major', '전공·과정'], ['startDate', '시작일', 'date'], ['endDate', '종료일', 'date']]} />
       <RowsEditor title="경력" rows={f.careers} onChange={(v) => setF({ ...f, careers: v })}
         blank={{ startDate: '', endDate: '', institution: '', employmentType: 'EMPLOYEE', duties: '', position: '' }}
@@ -398,7 +406,7 @@ export function ResumeEditor({ workerId, compact }: { workerId: number; compact?
   )
 }
 
-type FieldDef = [string, string, (string[] | 'date')?]
+type FieldDef = [string, string, (string[] | 'date')?, LabelScope?]
 
 /** 학력·경력처럼 여러 행을 추가·수정·삭제하는 편집기 (RESM-006, RESM-007) */
 function RowsEditor({ title, rows, onChange, blank, fields }: { title: string; rows: any[]; onChange: (v: any[]) => void; blank: any; fields: FieldDef[] }) {
@@ -410,8 +418,8 @@ function RowsEditor({ title, rows, onChange, blank, fields }: { title: string; r
         <Card key={i} variant="outlined" sx={{ mb: 1 }}>
           <CardContent>
             <Stack spacing={1.25}>
-              {fields.map(([k, l, t]) => Array.isArray(t)
-                ? <TextField key={k} select size="small" label={l} value={r[k] ?? ''} onChange={(e) => set(i, k, e.target.value)}>{t.map((o) => <MenuItem key={o} value={o}>{L[o]}</MenuItem>)}</TextField>
+              {fields.map(([k, l, t, scope]) => Array.isArray(t)
+                ? <TextField key={k} select size="small" label={l} value={r[k] ?? ''} onChange={(e) => set(i, k, e.target.value)}>{t.map((o) => <MenuItem key={o} value={o}>{scope ? lbIn(scope, o) : L[o]}</MenuItem>)}</TextField>
                 : <TextField key={k} size="small" label={l} type={t === 'date' ? 'date' : 'text'} value={r[k] ?? ''} onChange={(e) => set(i, k, e.target.value)} InputLabelProps={t === 'date' ? { shrink: true } : undefined} />)}
               <Button color="error" onClick={() => onChange(rows.filter((_, j) => j !== i))} aria-label={`${title} ${i + 1}번째 삭제`}>삭제</Button>
             </Stack>
@@ -464,7 +472,7 @@ function Resume() {
         <Status msg={a.msg} />
       </Section>
       <ResumeEditor workerId={me!.id} />
-      {!!q.data?.employmentHistory?.length && <Section title="재직 이력">{q.data.employmentHistory.map((h: any) => <Typography key={h.id}>{h.companyName} · {h.startDate} ~ {h.endDate ?? ''} <StatusChip value={h.status} /></Typography>)}</Section>}
+      {!!q.data?.employmentHistory?.length && <Section title="재직 이력">{q.data.employmentHistory.map((h: any) => <Typography key={h.id}>{h.companyName} · {h.startDate} ~ {h.endDate ?? ''} <StatusChip value={h.status} label={lbIn('employment', h.status)} /></Typography>)}</Section>}
     </Box>
   )
 }
@@ -524,7 +532,7 @@ function JobDetail() {
         <>
           <PageTitle>{p.title}</PageTitle>
           <Typography color="text.secondary" sx={{ mb: 2 }}>{p.companyName}</Typography>
-          {[['직무', lb(p.jobField)], ['근무 형태', lb(p.workType)], ['근무 시간', `${p.workDays} ${p.workStartTime}~${p.workEndTime}`], ['주 소정근로시간', `${p.weeklyWorkHours}시간`],
+          {[['직무', lb(p.jobField)], ['근무 형태', lb(p.workType)], ['근무 시간', `${daysKo(p.workDays)} ${p.workStartTime}~${p.workEndTime}`], ['주 소정근로시간', `${p.weeklyWorkHours}시간`],
             ['급여', `${lb(p.salaryType)} ${p.salaryAmount.toLocaleString()}원`], ['지원 장비', p.equipmentSupport], ['복리후생', p.benefits], ['근무 시작 예정일', p.expectedStartDate], ['마감 예정일', p.deadlineDate]]
             .map(([k, v]) => <Typography key={k}><b>{k}</b> {v ?? '-'}</Typography>)}
           <Typography sx={{ whiteSpace: 'pre-wrap', my: 2 }}>{p.mainDuties}{'\n'}{p.description}</Typography>
@@ -573,7 +581,7 @@ function Leaves() {
     <Box>
       <BackLink />
       <PageTitle>휴가</PageTitle>
-      {b && <Typography sx={{ mb: 2 }}>{b.year}년 연차 부여 {b.granted}일 · 사용 {b.used}일 · <b>잔여 {b.remaining}일</b></Typography>}
+      {b && <Typography sx={{ mb: 2 }}>{b.year}년 연차 부여 {b.granted}일 · 사용 {b.used}일 · 승인 대기 {b.pending}일 · <b>잔여 {b.remaining}일</b></Typography>}
       <Section title="휴가 신청">
         <Stack spacing={1.5}>
           <TextField select label="종류" value={f.leaveType} onChange={(e) => setF({ ...f, leaveType: e.target.value as LeaveIn['leaveType'] })}>
@@ -604,9 +612,9 @@ function Contract() {
       <Loading q={q} />
       {q.data && !q.data.length && <Empty text="근로계약이 없습니다." />}
       {q.data?.map((e) => (
-        <Section key={e.id} title={`${e.companyName} (${lb(e.status)})`}>
+        <Section key={e.id} title={`${e.companyName} (${lbIn('employment', e.status)})`}>
           {e.contract && [['계약 기간', `${e.contract.startDate} ~ ${e.contract.endDate ?? '정함 없음'}`], ['근무 형태', `${lb(e.contract.workType)} · ${e.contract.workLocation}`],
-            ['근무 시간', `${e.contract.workDays} ${e.contract.workStartTime}~${e.contract.workEndTime} (휴게 ${e.contract.breakMinutes}분)`], ['주 소정근로시간', `${e.contract.weeklyWorkHours}시간`],
+            ['근무 시간', `${daysKo(e.contract.workDays)} ${e.contract.workStartTime}~${e.contract.workEndTime} (휴게 ${e.contract.breakMinutes}분)`], ['주 소정근로시간', `${e.contract.weeklyWorkHours}시간`],
             ['급여', `${lb(e.contract.salaryType)} ${e.contract.salaryAmount.toLocaleString()}원`], ['연차', `${e.contract.annualLeaveDays ?? '-'}일`], ['지원 장비', e.contract.equipmentSupport]]
             .map(([k, v]) => <Typography key={k}><b>{k}</b> {v ?? '-'}</Typography>)}
         </Section>

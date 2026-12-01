@@ -6,6 +6,7 @@
 - 바로 가기: `/demo/worker` · `/demo/company` · `/demo/manager` · `/demo/admin` (해당 역할로 즉시 로그인)
 - 설계 문서: [docs/](docs/) (개요 · 요구기능 · DB · 기술스펙 · 개발 계획)
 - 구현 현황과 검증 결과: [docs/06-unimplemented-features.md](docs/06-unimplemented-features.md) (요구기능 163개 전부 구현, Lighthouse 접근성 100)
+- 코드 읽는 법: [docs/07-code-tutorial.md](docs/07-code-tutorial.md) (읽는 순서, 파일·함수별 역할, 검수 체크리스트)
 
 ## 데모 계정
 
@@ -46,47 +47,109 @@ FastAPI (SQLAlchemy 2) ── MySQL 8.4
 
 ## 로컬 실행
 
-```bash
-cd apps/api && python3 -m venv .venv && .venv/bin/pip install fastapi "uvicorn[standard]" sqlalchemy pymysql cryptography pydantic-settings pyjwt bcrypt python-multipart openpyxl boto3 slowapi alembic
-```
+Docker만 있으면 됩니다. 개발 · 테스트 · 배포 모두 컨테이너 안에서 하며, 호스트에 Python · Node · MySQL을 설치하지 않습니다.
+
+| 하려는 일 | 명령 (저장소 루트) |
+|---|---|
+| 개발 서버 (저장하면 바로 반영) | `docker compose up --build` |
+| 운영 구성 그대로 실행 | `docker compose -f compose.prod.yaml up -d --build` |
+| 유닛 테스트 | `docker compose run --rm --build api-test` · `docker compose run --rm --build web-test` |
+| 통합 테스트 (MySQL · S3 · 운영 이미지 API) | `docker compose run --rm --build integration-test` |
+
+### 개발 서버
 
 ```bash
-cd apps/api && .venv/bin/uvicorn app.main:app --reload --port 8000
-```
-
-```bash
-cd apps/web && npm install && npm run dev
+docker compose up --build
 ```
 
 - 웹 http://localhost:5173 · API 문서 http://localhost:8000/api/docs
-- 기본 DB는 SQLite(`apps/api/dev.db`). 비어 있으면 시작 시 최근 3개월 데모 데이터를 자동 생성합니다.
+- MySQL · API(uvicorn `--reload`) · 웹(Vite 개발 서버)이 뜹니다. `apps/api/app`, `apps/web/src`를 컨테이너에 연결해 두어 파일을 저장하면 바로 반영됩니다.
+- 처음 뜰 때 DB 마이그레이션과 최근 3개월 데모 데이터 생성이 자동으로 실행됩니다. 랜딩의 역할 버튼으로 비밀번호 없이 들어갑니다.
+- 의존성(`pyproject.toml`·`uv.lock`·`package.json`)을 바꿨으면 `docker compose up --build`로 다시 띄웁니다. 마이그레이션을 추가했으면 `docker compose restart api`(시작할 때 `alembic upgrade head` 실행).
+- 종료는 `docker compose down`. 개발 DB까지 지우고 처음 상태로 되돌리려면 `docker compose down -v`.
+
+### 운영 구성 그대로 실행
+
+운영 이미지를 로컬에서 빌드해 Caddy · API · 웹(정적 파일) · MySQL을 운영과 같은 구성으로 띄웁니다.
+
+```bash
+docker compose -f compose.prod.yaml up -d --build
+```
+
+- 웹 http://localhost:8088 · API 문서 http://localhost:8088/api/docs
+- `compose.prod.yaml`이 `deploy/docker-compose.yml`(운영 구성)에 로컬용 설정(`docker-compose.local.yml`, `local.env`)을 얹어 불러옵니다.
+- 로그는 `docker compose -f compose.prod.yaml logs -f api`, 종료는 `docker compose -f compose.prod.yaml down`(데이터까지 지우려면 `-v`).
+- 개발 서버와 프로젝트 이름·포트·볼륨이 달라 동시에 띄워도 됩니다. 실제 서버 배포는 아래 "배포 (AWS)"를 봅니다.
+
+### 개발 중 자주 쓰는 작업
+
+모두 컨테이너 안에서 실행하고, 결과 파일(`uv.lock`, `package-lock.json`, 마이그레이션, 생성된 타입)은 저장소에 바로 남습니다.
+
+| 하려는 일 | 명령 (저장소 루트) |
+|---|---|
+| 린트 · 타입 검사 | `docker compose run --rm --no-deps api ruff check app tests alembic` · `docker compose run --rm --no-deps web npx tsc --noEmit` |
+| 백엔드 의존성 변경 | `apps/api/pyproject.toml` 수정 → `docker compose run --rm --no-deps api uv lock` → `docker compose up --build` |
+| 프론트 의존성 변경 | `docker compose run --rm --no-deps web npm install --package-lock-only <패키지>` → `docker compose up --build` |
+| 마이그레이션 생성 | (개발 서버가 떠 있는 상태에서) `docker compose exec api alembic revision --autogenerate -m "설명"` → 검토 → `docker compose restart api` |
+| OpenAPI · 프론트 타입 재생성 | `bash scripts/generate-types.sh` |
+| 데모 데이터 다시 넣기 | `docker compose exec api python -c "from app.seed import reset_and_seed; reset_and_seed()"` (또는 시스템관리자 화면의 데모 초기화) |
+| 프론트 운영 빌드 확인 | `docker compose -f compose.prod.yaml build web-build` |
+
+- `scripts/generate-types.sh`는 위 `docker compose` 명령 두 개를 묶은 셸 스크립트입니다.
+- 커밋 전 검사를 자동으로 돌리려면 `git config core.hooksPath .githooks` (바뀐 영역에 따라 ruff, tsc를 컨테이너에서 실행).
 
 ## 테스트
 
+Docker만 있으면 됩니다. 모든 테스트 명령은 통과하면 종료 코드 0, 하나라도 실패하면 0이 아닌 종료 코드로 끝납니다.
+
+### 유닛 테스트
+
 ```bash
-cd apps/api && .venv/bin/pip install pytest httpx ruff "moto[server]" && .venv/bin/python -m pytest -q
+docker compose run --rm --build api-test
 ```
 
 ```bash
-cd apps/web && npx tsc --noEmit && npx vitest run
+docker compose run --rm --build web-test
 ```
 
-- 백엔드 16개: 고용 인정 판정 경계값, 시급 환산, 쪽지 권한(다른 기업 매니저에게 보내면 403), 리포트 판정 네 종류, 근로자 하루 흐름, 채용 흐름, 비활성 기업 로그인 차단, 증명사진 권한, 필터, 대시보드
-- MySQL로 돌리기: `DATABASE_URL=mysql+pymysql://...` 지정 후 `alembic upgrade head && pytest`
-- S3 통합: `moto_server -p 19000` 후 `S3_TEST_ENDPOINT=http://127.0.0.1:19000 pytest tests/test_s3_integration.py`
-
-## 운영 구성을 로컬에서 실행
+둘을 한 번에 돌릴 때(한쪽이 실패하면 다른 쪽도 바로 중단):
 
 ```bash
-cd deploy && docker compose --env-file local.env -f docker-compose.yml -f docker-compose.local.yml up -d --build
+docker compose up --build --abort-on-container-failure api-test web-test
 ```
 
-http://localhost:8088 에서 Caddy·API·웹·MySQL 운영 구성 그대로 확인할 수 있습니다.
+- `api-test`: `ruff check` → `pytest` (37 passed, 3 skipped). 컨테이너 안의 SQLite를 쓰고, 외부 서버가 필요한 통합 테스트 3개(S3, 실행 중인 API)는 건너뜁니다.
+- `web-test`: `tsc --noEmit` → `vitest run` (6개)
+
+### 통합 테스트
+
+```bash
+docker compose run --rm --build integration-test
+```
+
+- 일회용 MySQL 8.4(`test-mysql`), S3 호환 서버(`test-s3`, moto), **운영 이미지로 띄운 API**(`test-api`)를 먼저 올린 뒤 그 위에서 돌립니다.
+- 순서: `alembic upgrade head` → `alembic check`(모델과 마이그레이션 일치) → `pytest` 전체를 MySQL에서(39 passed. 이 중 2개는 `test-api`에 HTTP로 요청) → S3 업로드·다운로드 테스트(1 passed)
+- 개발 DB와는 별개의 컨테이너(tmpfs)라 개발 데이터를 건드리지 않습니다.
+
+### 정리
+
+테스트 서비스는 `test` profile이라 `docker compose up`(개발 서버)에는 포함되지 않습니다. 통합 테스트가 띄운 `test-*` 컨테이너는 끝난 뒤에도 남아 있으므로 아래로 내립니다.
+
+```bash
+docker compose --profile test down
+```
+
+- 개발 서버도 함께 내려갑니다(개발 DB 볼륨은 유지). 개발 서버는 두고 테스트 컨테이너만 내리려면 `docker compose down integration-test test-api test-mysql test-s3`.
+- 개발·테스트 이미지는 각 Dockerfile의 `test` 단계로 만들며, 개발 의존성(pytest·ruff 등)은 운영 이미지에 들어가지 않습니다.
+
+- 백엔드 37개: 검수 회귀 테스트 21개, 고용 인정 판정 경계값, 시급 환산, 쪽지 권한(다른 기업 매니저에게 보내면 403), 리포트 판정 네 종류, 근로자 하루 흐름, 채용 흐름, 비활성 기업 로그인 차단, 증명사진 권한, 필터, 대시보드
+- 의존성 잠금: Dockerfile은 `apps/api/uv.lock`, `apps/web/package-lock.json`대로 설치한다. 갱신 방법은 위 "개발 중 자주 쓰는 작업"
+- 랜딩의 GitHub 링크는 빌드 시 `VITE_GITHUB_URL`로 넣는다 (배포 워크플로가 자동 지정)
 
 ## 브랜치 전략과 CI/CD
 
 - **GitHub Flow**: `main` 보호(PR 필수, CI 통과 필수), `feat/*`·`fix/*` 브랜치, squash merge
-- **CI** (`.github/workflows/ci.yml`): PR마다 ruff + pytest(SQLite) + S3 통합(moto), MySQL 8.4 서비스에서 Alembic upgrade·check + pytest, OpenAPI 타입 생성물 일치 검사 + tsc + Vitest + 빌드, Docker 이미지 빌드
+- **CI** (`.github/workflows/ci.yml`): 로컬과 같은 `docker compose` 명령을 그대로 실행한다. `api`(`api-test`), `web`(OpenAPI 타입 생성물 일치 검사 + `web-test`), `integration`(`integration-test` + 운영 이미지 빌드)
 - **CD** (`.github/workflows/deploy.yml`): `main` 머지 시 API·웹 이미지를 GHCR에 `latest`·`sha-<커밋>`으로 푸시 → SSH로 EC2에서 `deploy/deploy.sh` → 헬스체크
 - 롤백: EC2에서 `IMAGE_TAG=sha-<이전 커밋> bash deploy/deploy.sh`
 

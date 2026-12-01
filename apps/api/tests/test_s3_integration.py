@@ -1,5 +1,5 @@
-"""S3 저장 경로 통합 테스트. S3 호환 서버가 있을 때만 실행한다.
-예: moto_server -p 19000 후  S3_TEST_ENDPOINT=http://127.0.0.1:19000 pytest tests/test_s3_integration.py
+"""S3 저장 경로 통합 테스트. S3_TEST_ENDPOINT(S3 호환 서버)가 있을 때만 실행한다.
+루트 compose.yaml의 integration-test가 moto 서버(test-s3)를 가리키도록 설정한다.
 """
 import io
 import os

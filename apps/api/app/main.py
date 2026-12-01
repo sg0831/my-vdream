@@ -8,7 +8,7 @@ from slowapi.errors import RateLimitExceeded
 
 from .config import settings
 from .core import AppError
-from .db import Base, SessionLocal, engine
+from .db import Base, engine
 from .ratelimit import limiter
 from .routers import common, hiring, manage, work
 
@@ -19,12 +19,8 @@ async def lifespan(_: FastAPI):
     if settings.database_url.startswith("sqlite"):
         Base.metadata.create_all(engine)  # 운영(MySQL)은 alembic upgrade head로 생성
     if settings.seed_on_empty:
-        from .models import User
-        with SessionLocal() as db:
-            empty = db.query(User).count() == 0
-        if empty:
-            from .seed import reset_and_seed
-            reset_and_seed()
+        from .seed import seed_if_empty
+        seed_if_empty()  # 운영 컨테이너는 uvicorn 워커를 띄우기 전에 `python -m app.seed`로 먼저 채운다
     yield
 
 

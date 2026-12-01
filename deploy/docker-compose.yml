@@ -15,6 +15,7 @@ services:
     restart: unless-stopped
     env_file: ../.env
     environment:
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET을 .env에 32자 이상으로 설정하세요}
       DATABASE_URL: mysql+pymysql://${MYSQL_USER}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE}?charset=utf8mb4
     depends_on:
       mysql: { condition: service_healthy }

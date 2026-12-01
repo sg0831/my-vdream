@@ -1,4 +1,8 @@
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEV_JWT_SECRET = "dev-secret-change-me-dev-secret-change-me"
+MIN_JWT_SECRET_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -6,7 +10,7 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     database_url: str = "sqlite:///./dev.db"
-    jwt_secret: str = "dev-secret-change-me-dev-secret-change-me"
+    jwt_secret: str = DEV_JWT_SECRET
     jwt_ttl_hours: int = 24
     demo_password: str = "demo1234!"
     storage_backend: str = "local"  # local | s3
@@ -19,6 +23,14 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173"
     minimum_wage_hourly: int = 10320
     seed_on_empty: bool = True
+    seed_admin_login_id: str = ""  # 비데모 시스템관리자 (둘 다 있을 때만 생성)
+    seed_admin_password: str = ""
+
+    @model_validator(mode="after")
+    def _require_real_secret_in_production(self) -> "Settings":
+        if self.app_env == "production" and (self.jwt_secret == DEV_JWT_SECRET or len(self.jwt_secret) < MIN_JWT_SECRET_LENGTH):
+            raise ValueError(f"운영 환경에서는 JWT_SECRET을 {MIN_JWT_SECRET_LENGTH}자 이상의 고유한 값으로 설정해야 합니다.")
+        return self
 
 
 settings = Settings()

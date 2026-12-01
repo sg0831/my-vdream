@@ -18,31 +18,46 @@ def s3():
     return boto3.client("s3", region_name=settings.s3_region, endpoint_url=settings.s3_endpoint or None,
                         config=Config(signature_version="s3v4", s3={"addressing_style": "path" if settings.s3_endpoint else "auto"}))
 
-ALLOWED = {
-    FilePurpose.PROFILE_PHOTO: ({"image/jpeg", "image/png"}, 5),
-    FilePurpose.WORK_LOG_ATTACHMENT: ({"application/pdf", "image/jpeg", "image/png", "application/zip", "application/x-zip-compressed",
-                                       "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "text/plain"}, 10),
+# 확장자 → 허용 MIME (기술스펙 4.8: MIME·확장자·크기 검사)
+IMAGE_TYPES = {"jpg": {"image/jpeg"}, "jpeg": {"image/jpeg"}, "png": {"image/png"}}
+DOCUMENT_TYPES = {
+    "pdf": {"application/pdf"},
+    "docx": {"application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+    "xlsx": {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+    "zip": {"application/zip", "application/x-zip-compressed"},
+}
+ALLOWED: dict[FilePurpose, tuple[dict[str, set[str]], int]] = {
+    FilePurpose.PROFILE_PHOTO: (IMAGE_TYPES, 5),
+    FilePurpose.WORK_LOG_ATTACHMENT: (IMAGE_TYPES | DOCUMENT_TYPES, 10),
 }
 
 
 async def save_upload(db: Session, f: UploadFile, purpose: FilePurpose, user_id: int) -> M.File:
     types, mb = ALLOWED[purpose]
-    data = await f.read()
-    if (f.content_type or "") not in types:
+    name = f.filename or ""
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if (f.content_type or "") not in types.get(ext, set()):
         raise AppError("FILE_TYPE_NOT_ALLOWED", "허용되지 않는 파일 형식입니다.")
-    if len(data) > mb * 1024 * 1024:
+    limit = mb * 1024 * 1024
+    data = await f.read(limit + 1)  # 제한보다 큰 파일을 통째로 메모리에 올리지 않는다
+    if len(data) > limit:
         raise AppError("FILE_TOO_LARGE", f"{mb}MB 이하 파일만 올릴 수 있습니다.")
-    ext = (f.filename or "file").rsplit(".", 1)[-1][:10]
+    if not data:
+        raise AppError("FILE_EMPTY", "빈 파일은 올릴 수 없습니다.")
+    return store_file(db, data, name, ext, f.content_type or "", purpose, user_id)
+
+
+def store_file(db: Session, data: bytes, name: str, ext: str, mime_type: str, purpose: FilePurpose, user_id: int) -> M.File:
+    """검사를 마친 바이트를 저장소에 쓰고 files 행을 만든다. 업로드와 시드가 함께 쓴다."""
     now = datetime.now(UTC)
     key = f"{purpose.value.lower()}/{now:%Y/%m}/{uuid.uuid4().hex}.{ext}"
     if settings.storage_backend == "s3":
-        s3().put_object(Bucket=settings.s3_bucket, Key=key, Body=data, ContentType=f.content_type)
+        s3().put_object(Bucket=settings.s3_bucket, Key=key, Body=data, ContentType=mime_type)
     else:
         path = Path(settings.upload_dir) / key
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    row = M.File(storage_key=key, original_name=f.filename or "file", mime_type=f.content_type or "", size_bytes=len(data), purpose=purpose, uploaded_by=user_id)
+    row = M.File(storage_key=key, original_name=name, mime_type=mime_type, size_bytes=len(data), purpose=purpose, uploaded_by=user_id)
     db.add(row)
     db.flush()
     return row

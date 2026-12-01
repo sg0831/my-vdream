@@ -43,6 +43,11 @@ export function makeTheme(area: Area, mode: PaletteMode): Theme {
       button: { fontWeight: 700, textTransform: 'none' },
     },
     components: {
+      // 한국어는 단어 중간에서 줄을 바꾸지 않는다. 긴 영문·주소는 넘치지 않게 끊는다
+      // colorScheme: 날짜·시각 입력의 브라우저 기본 아이콘이 어두운 테마에서도 보이게 한다
+      MuiCssBaseline: { styleOverrides: { html: { colorScheme: mode }, body: { wordBreak: 'keep-all', overflowWrap: 'break-word' } } },
+      // 근로자 화면의 대화상자는 휴대폰 프레임 안에 뜨도록 포털을 쓰지 않는다
+      ...(area === 'worker' ? { MuiDialog: { defaultProps: { disablePortal: true } } } : {}),
       MuiButton: { styleOverrides: { root: { minHeight: area === 'worker' ? 44 : 36 } } },
       MuiButtonBase: { styleOverrides: { root: { '&.Mui-focusVisible': { outline: `2px solid ${dark ? t.mint[300] : t.violet[500]}`, outlineOffset: 2 } } } },
       MuiPaper: { styleOverrides: { root: { backgroundImage: 'none' } } },

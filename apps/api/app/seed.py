@@ -15,6 +15,7 @@ from .enums import (
     CounselingMethod,
     EducationStatus,
     EducationType,
+    FilePurpose,
     Gender,
     InterviewMethod,
     JobSeekingStatus,
@@ -35,6 +36,13 @@ from .enums import JobPostingStatus as PS
 from .enums import TaskStatus as TS
 from .enums import UserRole as R
 from .enums import WorkLogStatus as WS
+from .labels import ko
+from .storage import store_file
+
+# 시드 산출물로 쓰는 1쪽짜리 빈 PDF
+SAMPLE_PDF = (b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+              b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n")
+SAMPLE_FILE_NAMES = ["라벨링_작업결과.pdf", "검수_체크리스트.pdf", "주간_작업요약.pdf"]
 
 
 def rnd(*key) -> float:
@@ -93,6 +101,9 @@ def reset_and_seed() -> dict:
         return u
 
     admin = user("demo.admin", "관리자", R.SYSTEM_ADMIN, demo=True)
+    if settings.seed_admin_login_id and settings.seed_admin_password:  # 비데모 시스템관리자 (기술스펙 10.2)
+        real_admin = user(settings.seed_admin_login_id, "운영 관리자", R.SYSTEM_ADMIN)
+        real_admin.password_hash = hash_pw(settings.seed_admin_password)
     vm1 = user("demo.manager", "송유나", R.VDREAM_MANAGER, demo=True, phone="010-2100-1001")
     vm2 = user("vm.oh", "오세훈", R.VDREAM_MANAGER, phone="010-2100-1002")
     c1 = M.Company(name="(주)하늘데이터", business_registration_no="214-81-12345", representative_name="한상민", employment_insurance_no="21481123450",
@@ -133,13 +144,28 @@ def reset_and_seed() -> dict:
         db.add(e)
         db.flush()
         db.add(M.EmploymentContract(employment_id=e.id, contract_type=ContractType.INDEFINITE, start_date=sd, work_type=WorkType.REMOTE,
-                                    work_location="자택", job_description=f"{field.value} 재택 업무", work_days=days, work_start_time=st, work_end_time=et,
+                                    work_location="자택", job_description=f"{ko(field.value)} 재택 업무", work_days=days, work_start_time=st, work_end_time=et,
                                     break_minutes=60 if weekly >= 40 else 0, weekly_work_hours=Decimal(str(weekly)), annual_leave_days=Decimal(15),
                                     salary_type=SalaryType.MONTHLY if weekly >= 40 else SalaryType.HOURLY,
                                     salary_amount=2_200_000 if weekly >= 40 else 10_500, equipment_support="노트북 대여"))
         db.flush()
         db.refresh(e)
         emps.append((e, u, field))
+    # 입사 예정 근로자 1명 (출근 시작일이 일주일 뒤)
+    pending_user = user("wk.lim", "임다은", R.WORKER, phone="010-4600-3006")
+    pp = pending_user.profile
+    pp.birth_date, pp.gender, pp.address, pp.disability_type, pp.disability_degree = date(1999, 7, 16), Gender.FEMALE, "서울시", DT.HEARING, DD.MILD
+    pp.has_pc, pp.has_internet, pp.desired_job_fields, pp.introduction = True, True, JF.DOCUMENT_ENTRY.value, "임다은입니다. 꼼꼼하게 일하겠습니다."
+    pending_start = today + timedelta(days=7)
+    pending_emp = M.Employment(worker_id=pending_user.id, company_id=c1.id, start_date=pending_start)
+    db.add(pending_emp)
+    db.flush()
+    db.add(M.EmploymentContract(employment_id=pending_emp.id, contract_type=ContractType.INDEFINITE, start_date=pending_start, work_type=WorkType.REMOTE,
+                                work_location="자택", job_description=f"{ko(JF.DOCUMENT_ENTRY.value)} 재택 업무", work_days="MON,TUE,WED,THU,FRI",
+                                work_start_time=time(9), work_end_time=time(18), break_minutes=60, weekly_work_hours=Decimal(40), annual_leave_days=Decimal(15),
+                                salary_type=SalaryType.MONTHLY, salary_amount=2_200_000, equipment_support="노트북 대여"))
+    db.add(M.Task(employment_id=pending_emp.id, company_id=c1.id, title="입사 첫 주 업무 안내 읽기", description="업무 가이드와 보안 서약 문서를 읽어 주세요.",
+                  priority=TaskPriority.NORMAL, due_date=pending_start + timedelta(days=4), status=TS.ASSIGNED, assigned_by=cm1.id))
     seekers = []
     for j, (name, login, dtype, field) in enumerate([("윤가은", "wk.yoon", DT.AUTISM, JF.DATA_LABELING), ("장도현", "wk.jang", DT.VISUAL, JF.DOCUMENT_ENTRY), ("서지훈", "wk.seo", DT.HEARING, JF.CONTENT_MONITORING)]):
         u = user(login, name, R.WORKER, phone=f"010-5{j}00-4000")
@@ -172,7 +198,9 @@ def reset_and_seed() -> dict:
 
     # attendance, leaves, work logs (last 3 months)
     counts = {"attendance": 0, "workLogs": 0}
+    sample_logs: list[M.WorkLog] = []
     for idx, (e, u, field) in enumerate(emps):
+        reviewer_id = cm1.id if e.company_id == c1.id else cm2.id
         c, d = e.contract, max(start, e.start_date)
         ts = task_map[e.id]
         returned_done = False
@@ -190,7 +218,7 @@ def reset_and_seed() -> dict:
                 continue
             if r < 0.07:  # approved annual leave
                 lv = M.LeaveRequest(employment_id=e.id, leave_type=LeaveType.ANNUAL, start_date=d, end_date=d, days=Decimal(1), reason="개인 사유",
-                                    status=LeaveStatus.APPROVED, reviewed_by=cm1.id, reviewed_at=kst_to_utc_naive(d - timedelta(days=3), time(10)))
+                                    status=LeaveStatus.APPROVED, reviewed_by=reviewer_id, reviewed_at=kst_to_utc_naive(d - timedelta(days=3), time(10)))
                 db.add(lv)
                 d += timedelta(days=1)
                 continue
@@ -219,13 +247,18 @@ def reset_and_seed() -> dict:
             sub = kst_to_utc_naive(d, c.work_end_time) - timedelta(minutes=10)
             w = M.WorkLog(employment_id=e.id, company_id=e.company_id, work_date=d, status=st_, summary=f"{picks[0].title} 위주로 작업",
                           issues="특이사항 없음" if r < 0.8 else "작업 가이드 문의 필요", total_minutes=total_min, submitted_at=sub, first_submitted_at=sub,
-                          reviewed_by=cm1.id if st_ != WS.SUBMITTED else None, reviewed_at=sub + timedelta(hours=16) if st_ != WS.SUBMITTED else None,
+                          reviewed_by=reviewer_id if st_ != WS.SUBMITTED else None, reviewed_at=sub + timedelta(hours=16) if st_ != WS.SUBMITTED else None,
                           review_comment="수행 내용을 조금 더 구체적으로 적어 주세요." if st_ == WS.RETURNED else None)
             w.entries = entries
             db.add(w)
+            if idx == 0:
+                sample_logs.append(w)
             counts["workLogs"] += 1
             d += timedelta(days=1)
     db.flush()
+    for w, name in zip(sample_logs[-len(SAMPLE_FILE_NAMES):], SAMPLE_FILE_NAMES, strict=False):  # 산출물 파일 (개발계획 시드)
+        f = store_file(db, SAMPLE_PDF, name, "pdf", "application/pdf", FilePurpose.WORK_LOG_ATTACHMENT, emps[0][1].id)
+        w.files.append(M.WorkLogFile(file_id=f.id))
     for e, u, field in emps:
         for t in task_map[e.id]:
             t.total_minutes = sum(en.minutes for en in db.query(M.WorkLogEntry).filter(M.WorkLogEntry.task_id == t.id))
@@ -320,6 +353,22 @@ def reset_and_seed() -> dict:
                                    (vm1.id, "퇴사 신청", "정우진 퇴사 신청", "/admin/resignations"), (vm1.id, "공고 승인 요청", "카드뉴스 디자이너 (재택)", "/admin/postings")]:
         db.add(M.Notification(user_id=uid, type="SEED", title=title, body=body, link_path=link))
     db.commit()
-    result = {"users": db.query(M.User).count(), "employments": len(emps), **counts}
+    result = {"users": db.query(M.User).count(), "employments": len(emps) + 1, **counts}
     db.close()
     return result
+
+
+def seed_if_empty() -> None:
+    """사용자가 한 명도 없을 때만 시드를 넣는다."""
+    from . import models  # noqa: F401
+    if engine.dialect.name == "sqlite":  # 운영(MySQL) 스키마는 Alembic이 만든다
+        Base.metadata.create_all(engine)
+    with SessionLocal() as db:
+        empty = db.query(M.User).count() == 0
+    if empty:
+        reset_and_seed()
+
+
+if __name__ == "__main__":  # 컨테이너 시작 시 워커를 띄우기 전에 한 번만 실행
+    if settings.seed_on_empty:
+        seed_if_empty()

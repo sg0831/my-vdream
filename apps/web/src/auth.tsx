@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { get, post, TOKEN_KEY } from './api'
 
@@ -13,14 +13,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null)
   const [loading, setLoading] = useState(true)
   const qc = useQueryClient()
+  // 로그인·로그아웃이 일어난 횟수. 그 전에 보낸 /auth/me 응답이 늦게 도착해 새 사용자를 덮어쓰지 않게 한다
+  const session = useRef(0)
   const reload = useCallback(async () => {
     if (!localStorage.getItem(TOKEN_KEY)) { setMe(null); setLoading(false); return }
-    try { setMe(await get<Me>('/auth/me')) } catch { setMe(null) } finally { setLoading(false) }
+    const started = session.current
+    try {
+      const u = await get<Me>('/auth/me')
+      if (started === session.current) setMe(u)
+    } catch {
+      if (started === session.current) setMe(null)
+    } finally { setLoading(false) }
   }, [])
   useEffect(() => { reload() }, [reload])
-  const accept = (r: { token: string; user: Me }) => { localStorage.setItem(TOKEN_KEY, r.token); qc.clear(); setMe(r.user); return r.user }
+  const accept = (r: { token: string; user: Me }) => { session.current += 1; localStorage.setItem(TOKEN_KEY, r.token); qc.clear(); setMe(r.user); return r.user }
   const demo = async (role: string) => accept(await post('/auth/demo-login', { role }))
   const login = async (loginId: string, password: string) => accept(await post('/auth/login', { loginId, password }))
-  const logout = () => { localStorage.removeItem(TOKEN_KEY); qc.clear(); setMe(null) }
+  const logout = () => { session.current += 1; localStorage.removeItem(TOKEN_KEY); qc.clear(); setMe(null) }
   return <AuthCtx.Provider value={{ me, loading, demo, login, logout, reload }}>{children}</AuthCtx.Provider>
 }

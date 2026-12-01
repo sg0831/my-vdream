@@ -3,6 +3,7 @@ import { Route, Routes } from 'react-router-dom'
 import { Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Stack, TextField } from '@mui/material'
 import { del, post, put } from '../api'
 import { L, lb } from '../labels'
+import { MessageDetail, MessagesPage, NotificationsPage } from '../shared'
 import { DataTable, Loading, PageTitle, Stat, Status, StatusChip, useAct, useQ } from '../ui'
 import { AdminLayout, SA_MENU } from './admin'
 import { MyInfo } from './mobile'
@@ -71,10 +72,14 @@ function SysCompanies() {
   )
 }
 
+const MIN_PASSWORD = 8
+
 function SysUsers() {
   const [role, setRole] = useState('')
   const [kw, setKw] = useState('')
-  const q = useQ<any[]>(['users', role, kw], '/users', { role: role || undefined, q: kw || undefined })
+  const [company, setCompany] = useState('')
+  const [status, setStatus] = useState('')
+  const q = useQ<any[]>(['users', role, kw, company, status], '/users', { role: role || undefined, q: kw || undefined, company_id: company || undefined, status: status || undefined })
   const cos = useQ<any[]>(['companies-sa'], '/companies')
   const a = useAct()
   const [f, setF] = useState<any>(null)
@@ -85,9 +90,15 @@ function SysUsers() {
   }
   return (
     <Box>
-      <PageTitle action={<Button variant="contained" onClick={() => setF({ loginId: '', name: '', role: 'WORKER', password: '', companyId: '', status: 'ACTIVE' })}>계정 생성</Button>}>계정 관리</PageTitle>
+      <PageTitle action={<Button variant="contained" onClick={() => setF({ loginId: '', name: '', role: 'WORKER', password: '', phone: '', email: '', companyId: '', status: 'ACTIVE' })}>계정 생성</Button>}>계정 관리</PageTitle>
       <TextField select size="small" label="역할" value={role} onChange={(e) => setRole(e.target.value)} sx={{ mb: 2, minWidth: 180 }}>
         <MenuItem value="">전체</MenuItem>{['WORKER', 'COMPANY_MANAGER', 'VDREAM_MANAGER', 'SYSTEM_ADMIN'].map((x) => <MenuItem key={x} value={x}>{L[x]}</MenuItem>)}
+      </TextField>
+      <TextField select size="small" label="소속 기업" value={company} onChange={(e) => setCompany(e.target.value)} sx={{ mb: 2, ml: 2, minWidth: 160 }}>
+        <MenuItem value="">전체</MenuItem>{cos.data?.map((c) => <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>)}
+      </TextField>
+      <TextField select size="small" label="상태" value={status} onChange={(e) => setStatus(e.target.value)} sx={{ mb: 2, ml: 2, minWidth: 120 }}>
+        <MenuItem value="">전체</MenuItem><MenuItem value="ACTIVE">활성</MenuItem><MenuItem value="INACTIVE">비활성</MenuItem>
       </TextField>
       <TextField size="small" label="이름·아이디 검색" value={kw} onChange={(e) => setKw(e.target.value)} sx={{ mb: 2, ml: 2 }} />
       <Status msg={a.msg} />
@@ -104,11 +115,15 @@ function SysUsers() {
             <TextField label="이름" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
             <TextField select label="역할" value={f.role} disabled={!!f.id} onChange={(e) => setF({ ...f, role: e.target.value })}>{['WORKER', 'COMPANY_MANAGER', 'VDREAM_MANAGER', 'SYSTEM_ADMIN'].map((x) => <MenuItem key={x} value={x}>{L[x]}</MenuItem>)}</TextField>
             {f.role === 'COMPANY_MANAGER' && <TextField select label="소속 기업" value={f.companyId} onChange={(e) => setF({ ...f, companyId: e.target.value })}>{cos.data?.map((c) => <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>)}</TextField>}
-            <TextField label={f.id ? '새 비밀번호 (초기화할 때만)' : '초기 비밀번호'} type="password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} disabled={f.isDemo} />
+            <TextField label="휴대폰번호" value={f.phone ?? ''} onChange={(e) => setF({ ...f, phone: e.target.value })} />
+            <TextField label="이메일" type="email" value={f.email ?? ''} onChange={(e) => setF({ ...f, email: e.target.value })} />
+            <TextField label={f.id ? '새 비밀번호 (초기화할 때만)' : '초기 비밀번호'} type="password" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} disabled={f.isDemo}
+              error={!!f.password && f.password.length < MIN_PASSWORD} helperText={f.isDemo ? '데모 계정은 비밀번호를 바꿀 수 없습니다.' : `${MIN_PASSWORD}자 이상`} />
             <FormControlLabel control={<Checkbox checked={f.status === 'ACTIVE'} disabled={f.isDemo} onChange={(e) => setF({ ...f, status: e.target.checked ? 'ACTIVE' : 'INACTIVE' })} />} label="활성" />
           </>}
         </Stack></DialogContent>
-        <DialogActions><Button onClick={() => setF(null)}>닫기</Button><Button variant="contained" disabled={!f?.loginId || !f?.name} onClick={save}>저장</Button></DialogActions>
+        <DialogActions><Button onClick={() => setF(null)}>닫기</Button><Button variant="contained" disabled={!f?.loginId || !f?.name || (f.id ? !!f.password && f.password.length < MIN_PASSWORD : f.password.length < MIN_PASSWORD)
+          || (f.role === 'COMPANY_MANAGER' && !f.companyId)} onClick={save}>저장</Button></DialogActions>
       </Dialog>
     </Box>
   )
@@ -150,6 +165,9 @@ export default function SystemApp({ onToggleTheme }: { onToggleTheme: () => void
         <Route path="companies" element={<SysCompanies />} />
         <Route path="users" element={<SysUsers />} />
         <Route path="announcements" element={<SysAnnouncements />} />
+        <Route path="messages" element={<MessagesPage base="/system" />} />
+        <Route path="messages/:id" element={<MessageDetail base="/system" />} />
+        <Route path="notifications" element={<NotificationsPage />} />
         <Route path="me" element={<MyInfo />} />
       </Route>
     </Routes>

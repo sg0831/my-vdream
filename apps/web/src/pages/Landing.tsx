@@ -11,6 +11,9 @@ const ROLES = [
   { role: 'VDREAM_MANAGER', title: '브이드림 매니저', color: tokens.violet[700], desc: ['공고 승인, 채용 진행, 상담보고서', '모든 사용자에게 쪽지·단체 발송'] },
   { role: 'SYSTEM_ADMIN', title: '시스템관리자', color: tokens.navy[800], desc: ['기업·계정·공지 관리', '데모 데이터 초기화'] },
 ]
+const GITHUB_URL: string | undefined = import.meta.env.VITE_GITHUB_URL
+const ROADMAP = ['Flutter 근로자 앱과 푸시 알림', '전자 근로계약·전자서명', '급여대장 연동으로 유급 근로일수 확정', '고대비 테마와 스크린리더 실사용 점검 확대',
+  'RDS·다중 인스턴스 구성과 배치 작업(결근 확정, 알림 요약)']
 const STACK = ['FastAPI', 'SQLAlchemy 2', 'MySQL 8.4', 'React 18', 'TypeScript', 'MUI', 'TanStack Query', 'Docker Compose', 'Caddy', 'AWS EC2 · S3', 'GitHub Actions CI/CD']
 
 export default function Landing() {
@@ -76,6 +79,12 @@ export default function Landing() {
           </Box>
         </Stack>
 
+        <Box sx={{ mt: 6 }}>
+          <Typography component="h2" variant="h2" sx={{ mb: 1 }}>확장 계획</Typography>
+          <Typography sx={{ color: tokens.gray[60], mb: 1 }}>2주 범위에서 뺀 항목입니다. 전체 설계는 저장소의 docs/archive에 남겨 두었습니다.</Typography>
+          {ROADMAP.map((t) => <Typography key={t} sx={{ mb: 0.5 }}>· {t}</Typography>)}
+        </Box>
+
         <Box sx={{ mt: 6, maxWidth: 420 }}>
           <Typography component="h2" variant="h3" sx={{ mb: 1 }}>아이디로 로그인</Typography>
           <Stack spacing={1.5} component="form" onSubmit={(e) => { e.preventDefault(); enter(() => login(f.id, f.pw), 'login') }}>
@@ -86,7 +95,7 @@ export default function Landing() {
         </Box>
         <Typography sx={{ mt: 6, color: tokens.gray[60] }}>
           브랜드 색은 브이드림·브이매치·브이워크 사이트에서 조사한 값을 사용했으며 로고는 사용하지 않았습니다. 이 사이트는 브이드림과 관련 없는 개인 포트폴리오입니다.
-          {' '}<Link href="https://github.com" color="inherit">GitHub</Link>
+          {GITHUB_URL && <>{' '}<Link href={GITHUB_URL} color="inherit" target="_blank" rel="noreferrer">GitHub 저장소</Link></>}
         </Typography>
       </Container>
     </Box>

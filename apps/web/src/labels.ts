@@ -22,7 +22,17 @@ export const L: Record<string, string> = {
   ELEMENTARY: '초등학교', MIDDLE: '중학교', UNIVERSITY: '대학교', GRADUATE: '대학원', VOCATIONAL: '직업교육',
   ENROLLED: '재학중', GRADUATED: '졸업', DROPPED_OUT: '중퇴', INTERN: '인턴', TRAINEE: '실습', EMPLOYEE: '직원',
 }
-export const lb = (k?: string | null) => (k ? L[k] ?? k : '-')
+export const lb = (k?: string | null): string => (k ? L[k] ?? k : '-')
+
+/** 같은 코드가 영역마다 다른 뜻인 경우의 표기. 공용 사전(L)보다 먼저 본다. */
+const SCOPED = {
+  priority: { LOW: '낮음', NORMAL: '보통', HIGH: '높음' },
+  employment: { PENDING: '입사 예정', ACTIVE: '재직중', RESIGNED: '퇴사' },
+  educationType: { HIGH: '고등학교' },
+  educationStatus: { COMPLETED: '수료' },
+} as const satisfies Record<string, Record<string, string>>
+export type LabelScope = keyof typeof SCOPED
+export const lbIn = (scope: LabelScope, k?: string | null): string => (k ? (SCOPED[scope] as Record<string, string>)[k] ?? lb(k) : '-')
 export const tone = (k?: string | null): 'success' | 'warning' | 'error' | 'info' | 'default' => {
   if (!k) return 'default'
   if (['CONFIRMED', 'COMPLETED', 'APPROVED', 'NORMAL', 'PUBLISHED', 'HIRED', 'PASSED', 'ACTIVE', 'DOUBLE', 'SINGLE', 'SEEKING'].includes(k)) return 'success'
@@ -30,6 +40,14 @@ export const tone = (k?: string | null): 'success' | 'warning' | 'error' | 'info
   if (['ABSENT', 'REJECTED', 'FAILED', 'DOCUMENT_FAILED', 'CANCELLED', 'EXCLUDED', 'RESIGNED'].includes(k)) return 'error'
   if (['IN_PROGRESS', 'ON_LEAVE', 'ASSIGNED'].includes(k)) return 'info'
   return 'default'
+}
+/** 시각 입력란(type="time")에 넣을 KST HH:MM. 값이 없으면 빈 문자열 */
+export const kstTime = (iso?: string | null): string => (iso ? new Date(new Date(iso).getTime() + 9 * 3600e3).toISOString().slice(11, 16) : '')
+/** 오늘(KST)에서 n개월 전의 YYYY-MM. 월말에도 달이 건너뛰지 않는다 */
+export const monthsAgo = (n: number): string => {
+  const [y, m] = ymd().split('-').map(Number)
+  const d = new Date(Date.UTC(y, m - 1 - n, 1))
+  return d.toISOString().slice(0, 7)
 }
 export const kst = (iso?: string | null, withDate = true) => {
   if (!iso) return '-'
@@ -41,3 +59,5 @@ export const ym = (d = new Date()) => ymd(d).slice(0, 7)
 export const hm = (min: number) => `${Math.floor(min / 60)}시간${min % 60 ? ` ${min % 60}분` : ''}`
 export const WEEK = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']
 export const WEEK_KO: Record<string, string> = { MON: '월', TUE: '화', WED: '수', THU: '목', FRI: '금', SAT: '토', SUN: '일' }
+/** 'MON,TUE' → '월·화' */
+export const daysKo = (codes?: string | null): string => (codes ? codes.split(',').map((d) => WEEK_KO[d] ?? d).join('·') : '-')

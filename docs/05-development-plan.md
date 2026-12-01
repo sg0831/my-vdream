@@ -52,7 +52,7 @@
 | 작업 | 내용 |
 |---|---|
 | GitHub | 공개 저장소 생성, `main` 보호 규칙(PR 필수, CI 상태 검사 필수, 직접 push 차단, 리니어 히스토리), PR 템플릿, Dependabot, Issues에 1~14일차 작업 등록, Projects 보드 |
-| CI | `.github/workflows/ci.yml` (api·web·types·docker 잡), `pre-commit` 설정. 골격 커밋을 첫 PR로 올려 CI가 도는 것을 확인하고 squash merge |
+| CI | `.github/workflows/ci.yml` (api·web·types·docker 잡), 커밋 전 훅(`.githooks/pre-commit`). 골격 커밋을 첫 PR로 올려 CI가 도는 것을 확인하고 squash merge |
 | 저장소 | `apps/api`, `apps/web`, `deploy/`, README 뼈대(CI 배지 포함) |
 | 백엔드 | FastAPI 앱, config, DB 세션, Base·믹스인, 열거형 파일, 응답 래퍼, 예외 핸들러, `/api/health`. Alembic 초기화. `users`, `companies`, `worker_profiles` 모델과 첫 마이그레이션 |
 | 인증 | 로그인, 데모 로그인, 내 정보. `get_current_user`, `require_roles` |

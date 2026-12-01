@@ -4,7 +4,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 afterEach(cleanup)
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { hm, lb, tone } from './labels'
+import { daysKo, hm, kstTime, lb, lbIn, tone } from './labels'
 import { AuthProvider } from './auth'
 import { PhoneFrame, StatusChip } from './ui'
 
@@ -19,6 +19,19 @@ describe('labels', () => {
     expect(tone('CONFIRMED')).toBe('success')
     expect(tone('ABSENT')).toBe('error')
     expect(hm(135)).toBe('2시간 15분')
+  })
+  it('같은 코드라도 영역에 맞는 말로 보여준다', () => {
+    expect(lb('NORMAL')).toBe('정상')
+    expect(lbIn('priority', 'NORMAL')).toBe('보통')
+    expect(lbIn('educationType', 'HIGH')).toBe('고등학교')
+    expect(lbIn('educationStatus', 'COMPLETED')).toBe('수료')
+    expect(lbIn('employment', 'PENDING')).toBe('입사 예정')
+    expect(lbIn('educationType', 'UNIVERSITY')).toBe('대학교')
+  })
+  it('정정 대화상자에 넣을 시각을 KST로 바꾼다', () => {
+    expect(kstTime('2026-11-01T23:55:00Z')).toBe('08:55')
+    expect(kstTime(null)).toBe('')
+    expect(daysKo('MON,WED,FRI')).toBe('월·수·금')
   })
 })
 

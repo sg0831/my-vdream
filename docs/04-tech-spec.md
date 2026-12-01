@@ -122,13 +122,12 @@ my-vdream/
 │     └─ package.json
 ├─ deploy/
 │  ├─ Caddyfile
-│  ├─ docker-compose.yml        # caddy, api, web-build, mysql
-│  ├─ docker-compose.dev.yml    # 개발: mysql만 (api, web은 호스트에서 실행)
+│  ├─ docker-compose.yml        # 운영: caddy, api, web-build, mysql
+│  ├─ docker-compose.local.yml  # 운영 구성을 로컬에서 띄울 때의 오버라이드 (compose.prod.yaml이 불러온다)
 │  ├─ deploy.sh                 # EC2에서 docker compose pull && up -d (CD가 SSH로 호출)
 │  └─ ec2-bootstrap.sh          # 새 EC2에 docker 설치, 저장소 clone, .env 자리
 ├─ scripts/
-│  ├─ export-openapi.py         # OpenAPI JSON 내보내기
-│  └─ generate-types.sh         # openapi-typescript 실행
+│  └─ generate-types.sh         # 컨테이너에서 OpenAPI JSON 내보내기 → openapi-typescript 실행
 ├─ docs/
 ├─ .github/
 │  ├─ workflows/
@@ -136,6 +135,9 @@ my-vdream/
 │  │  └─ deploy.yml             # main push: 이미지 빌드 → GHCR 푸시 → EC2 SSH 배포
 │  ├─ dependabot.yml            # pip, npm, actions 주간 업데이트 PR
 │  └─ PULL_REQUEST_TEMPLATE.md
+├─ compose.yaml                 # 개발 서버(핫리로드)와 테스트(유닛·통합). Docker만으로 실행
+├─ compose.prod.yaml            # 운영 구성을 로컬에서 그대로 실행
+├─ .githooks/pre-commit         # 커밋 전 ruff·tsc (컨테이너에서 실행)
 ├─ .env.example
 └─ README.md                    # 소개, 아키텍처, 데모 계정, 실행 방법, 확장 계획
 ```
@@ -328,9 +330,9 @@ openpyxl `write_only=True`. 근태(일별 + 월 집계 시트), 업무일지(항
 
 | 환경 | 명령 |
 |---|---|
-| 개발 | `uv run alembic revision --autogenerate -m "..."` → 검토 → `uv run alembic upgrade head` |
+| 개발 | `docker compose exec api alembic revision --autogenerate -m "..."` → 검토 → `docker compose restart api` (시작할 때 `alembic upgrade head`) |
 | 운영 | api 컨테이너 엔트리포인트가 `alembic upgrade head` 실행 |
-| 시드 | `uv run python -m app.seed` 또는 SA 화면의 데모 초기화 버튼 |
+| 시드 | 컨테이너가 시작할 때 비어 있으면 자동 실행(`python -m app.seed`). 다시 넣기: `docker compose exec api python -c "from app.seed import reset_and_seed; reset_and_seed()"` 또는 SA 화면의 데모 초기화 버튼 |
 
 ### 5.4 시간대 처리
 
@@ -527,7 +529,7 @@ openpyxl `write_only=True`. 근태(일별 + 월 집계 시트), 업무일지(항
 
 ## 8. 클라이언트 타입 생성
 
-`scripts/generate-types.sh`: `uv run python scripts/export-openapi.py > apps/web/openapi.json` → `npx openapi-typescript apps/web/openapi.json -o apps/web/src/api/schema.d.ts`. 생성물은 커밋한다. CI가 재생성 결과의 차이를 검사한다.
+`bash scripts/generate-types.sh`: api 컨테이너에서 `python export_openapi.py > apps/web/openapi.json` → web 컨테이너에서 `npx openapi-typescript openapi.json -o src/api-schema.d.ts`. 호스트에는 Docker만 있으면 된다. 생성물은 커밋한다. CI가 재생성 결과의 차이를 검사한다.
 
 ---
 
@@ -535,29 +537,35 @@ openpyxl `write_only=True`. 근태(일별 + 월 집계 시트), 업무일지(항
 
 ### 9.1 로컬 개발
 
-```bash
-cp .env.example .env
-```
+호스트에는 Docker만 있다고 전제한다(Python·Node·MySQL 미설치). 개발·테스트·검증·배포를 모두 컨테이너에서 한다. 저장소 루트의 `compose.yaml`이 개발 서버와 테스트를, `compose.prod.yaml`이 운영 구성의 로컬 실행을 맡는다.
 
-```bash
-docker compose -f deploy/docker-compose.dev.yml up -d
-```
+| 하려는 일 | 명령 (저장소 루트) | 내용 |
+|---|---|---|
+| 개발 서버 | `docker compose up --build` | mysql · api(uvicorn `--reload`) · web(Vite 개발 서버). `apps/api/app`, `apps/web/src`를 바인드 마운트해 저장하면 바로 반영. 웹 http://localhost:5173, API http://localhost:8000 |
+| 운영 구성 실행 | `docker compose -f compose.prod.yaml up -d --build` | 9.2의 운영 구성에 `deploy/docker-compose.local.yml`·`deploy/local.env`를 얹어 운영 이미지를 로컬 빌드로 띄운다. http://localhost:8088 |
+| 유닛 테스트 | `docker compose run --rm --build api-test`, `docker compose run --rm --build web-test` | 각각 ruff + pytest(SQLite), tsc + vitest. 한 번에: `docker compose up --build --abort-on-container-failure api-test web-test` |
+| 통합 테스트 | `docker compose run --rm --build integration-test` | 일회용 MySQL(`test-mysql`, tmpfs) · S3 호환 서버(`test-s3`, moto) · 운영 이미지 API(`test-api`)를 띄운 뒤 `alembic upgrade head` → `alembic check` → pytest 전체(MySQL, `test-api`에 HTTP 요청 포함) → S3 테스트 |
+| 정리 | `docker compose --profile test down` | 개발 서버와 테스트 컨테이너를 내린다. 개발 DB 볼륨은 유지 (`-v`를 붙이면 삭제) |
 
-```bash
-cd apps/api && uv sync && uv run alembic upgrade head && uv run python -m app.seed
-```
+- 테스트 서비스는 `test` profile이라 `docker compose up`(개발 서버)에는 포함되지 않는다. 테스트 명령은 실패하면 종료 코드가 0이 아니다.
+- 개발 서버(프로젝트 이름 `my-vdream-dev`)와 운영 구성 실행(`my-vdream`)은 프로젝트 이름·포트·볼륨이 달라 서로 영향을 주지 않는다.
+- `compose.yaml` 안의 DB 비밀번호 등은 개발·테스트 전용 값이다. 운영 값은 `.env`에만 둔다 (9.4).
+- 개발 서버의 Vite는 `/api`를 api 컨테이너(`http://api:8000`)로 넘긴다 (`vite.config.ts`).
 
-```bash
-cd apps/api && uv run uvicorn app.main:app --reload --port 8000
-```
+개발 중 부수 작업도 모두 컨테이너에서 한다. api 서비스는 `apps/api`를 폴더째 `/app`에 연결하고(가상환경은 이미지의 `/opt/venv`), web 서비스는 `src`·`index.html`·`openapi.json`·`package.json`·`package-lock.json`을 연결하므로 결과 파일이 저장소에 바로 남는다.
 
-```bash
-cd apps/web && npm install && npm run dev
-```
+| 하려는 일 | 명령 (저장소 루트) |
+|---|---|
+| 린트 · 타입 검사 | `docker compose run --rm --no-deps api ruff check app tests alembic` · `docker compose run --rm --no-deps web npx tsc --noEmit` |
+| 백엔드 의존성 변경 | `apps/api/pyproject.toml` 수정 → `docker compose run --rm --no-deps api uv lock` → `docker compose up --build` |
+| 프론트 의존성 변경 | `docker compose run --rm --no-deps web npm install --package-lock-only <패키지>` → `docker compose up --build` |
+| 마이그레이션 생성 | (개발 서버가 떠 있는 상태에서) `docker compose exec api alembic revision --autogenerate -m "설명"` → 검토 → `docker compose restart api` |
+| OpenAPI · 프론트 타입 재생성 | `bash scripts/generate-types.sh` |
+| 데모 데이터 다시 넣기 | `docker compose exec api python -c "from app.seed import reset_and_seed; reset_and_seed()"` (또는 시스템관리자 화면의 데모 초기화) |
+| 프론트 운영 빌드 확인 | `docker compose -f compose.prod.yaml build web-build` |
 
-- API: http://localhost:8000, Swagger: http://localhost:8000/api/docs
-- 웹: http://localhost:5173 (Vite 프록시가 `/api`를 8000으로 전달)
-- 개발은 `STORAGE_BACKEND=local`로 S3 없이 진행
+- 개발은 `STORAGE_BACKEND=local`로 S3 없이 진행 (업로드 파일은 `apps/api/uploads/`, git 제외)
+- 커밋 전 검사: `git config core.hooksPath .githooks` (11.2)
 
 ### 9.2 운영 Docker Compose (`deploy/docker-compose.yml`)
 
@@ -670,57 +678,18 @@ Caddyfile:
 | 커밋 메시지 | Conventional Commits. `feat(api): 출근 체크와 지각 판정`, `fix(web): 휴대폰 프레임 스케일 계산`. 범위는 `api`, `web`, `deploy`, `ci`, `docs` |
 | PR 제목 | 커밋 메시지와 같은 형식. 스쿼시 머지 커밋이 된다 |
 | PR 템플릿 | 변경 내용, 관련 이슈, 확인 방법(스크린샷·Swagger 경로), 체크리스트(테스트 추가, 타입 생성물 갱신, 문서 갱신) |
-| 로컬 훅 | `pre-commit`으로 커밋 전 ruff·mypy(api), eslint·prettier(web) 실행. CI 실패를 미리 막는다 |
+| 로컬 훅 | `.githooks/pre-commit`이 커밋 전 ruff(api), tsc(web)를 컨테이너에서 실행. `git config core.hooksPath .githooks`로 켠다. CI 실패를 미리 막는다 |
 | 작은 PR | 변경 300줄 이내 목표. 큰 기능은 API PR과 화면 PR로 나눈다 |
 
 ### 11.3 CI 워크플로 (`.github/workflows/ci.yml`)
 
-PR과 `main` push마다 실행. 바뀐 경로에 해당하는 잡만 돈다.
+PR과 `main` push마다 실행. 러너에 Python·Node를 설치하지 않고 로컬과 같은 `docker compose` 명령을 그대로 쓴다 (9.1).
 
-| 잡 | 트리거 경로 | 단계 |
-|---|---|---|
-| `api` | `apps/api/**`, `.github/**` | `uv sync` (캐시) → `ruff check` → `ruff format --check` → `mypy` → `pytest` (MySQL 서비스 컨테이너 사용) |
-| `web` | `apps/web/**`, `.github/**` | `npm ci` (캐시) → `eslint` → `tsc --noEmit` → `vitest run` → `vite build` |
-| `types` | `apps/api/**`, `apps/web/src/api/**` | `scripts/generate-types.sh` 실행 후 `git diff --exit-code` (생성물 미갱신 감지) |
-| `docker` | `apps/**`, `deploy/**` | 두 Dockerfile `docker build` (푸시 없음). 배포 전에 이미지가 깨지는지 확인 |
-
-```yaml
-name: ci
-on:
-  pull_request:
-  push:
-    branches: [main]
-jobs:
-  api:
-    runs-on: ubuntu-latest
-    services:
-      mysql:
-        image: mysql:8.4
-        env: { MYSQL_ROOT_PASSWORD: test, MYSQL_DATABASE: test }
-        ports: ["3306:3306"]
-        options: --health-cmd "mysqladmin ping -h localhost" --health-interval 5s --health-retries 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-        with: { enable-cache: true }
-      - run: uv sync --frozen
-        working-directory: apps/api
-      - run: uv run ruff check . && uv run ruff format --check . && uv run mypy app
-        working-directory: apps/api
-      - run: uv run pytest
-        working-directory: apps/api
-        env: { DATABASE_URL: mysql+pymysql://root:test@127.0.0.1:3306/test }
-  web:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: apps/web/package-lock.json }
-      - run: npm ci && npm run lint && npx tsc --noEmit && npm test -- --run && npm run build
-        working-directory: apps/web
-```
-
-(`types`, `docker` 잡은 같은 파일에 추가. 전체 CI 시간 목표 5분 이내.)
+| 잡 | 단계 |
+|---|---|
+| `api` | `docker compose run --rm --build api-test` (ruff + pytest) |
+| `web` | `bash scripts/generate-types.sh` 후 `git diff --exit-code`(생성물 미갱신 감지) → `docker compose run --rm --build web-test` (tsc + vitest) |
+| `integration` | `docker compose run --rm --build integration-test` (MySQL · S3 · 운영 이미지 API, Alembic upgrade·check, pytest) → `docker compose -f compose.prod.yaml build` (운영 이미지와 프론트 운영 빌드가 깨지지 않는지 확인. 푸시 없음) |
 
 ### 11.4 CD 워크플로 (`.github/workflows/deploy.yml`)
 

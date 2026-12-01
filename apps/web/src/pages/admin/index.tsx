@@ -7,10 +7,10 @@ import {
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api, del, download, openFile, post, put } from '../../api'
 import { useAuth } from '../../auth'
-import { hm, kst, L, lb, ym, ymd } from '../../labels'
+import { daysKo, hm, kst, kstTime, L, lb, lbIn, monthsAgo, ym, ymd } from '../../labels'
 import { tokens } from '../../theme'
 import { MessageCompose, MessageDetail, MessagesPage, NoticesPage, NotificationsPage } from '../../shared'
-import { BackLink, DataTable, Empty, Loading, PageTitle, PromptDialog, Section, Stat, Status, StatusChip, ThemeToggle, UnreadBadges, RoleSwitcher, useAct, useQ } from '../../ui'
+import { BackLink, DataTable, Empty, Loading, PageTitle, PromptDialog, Section, Stat, Status, StatusChip, ThemeToggle, UnreadBadges, RoleSwitcher, WorkDaysField, useAct, useQ } from '../../ui'
 import { MyInfo, ResumeEditor } from '../mobile'
 
 type Menu = [string, string][]
@@ -18,20 +18,21 @@ const CM_MENU: Menu = [['', '대시보드'], ['workers', '근로자'], ['posting
   ['work-logs', '업무일지'], ['reports/employment', '고용 리포트'], ['resignations', '퇴사 통보'], ['messages', '쪽지'], ['notices', '공지사항'], ['me', '내 정보']]
 const VM_MENU: Menu = [['', '대시보드'], ['companies', '기업'], ['workers', '근로자'], ['seekers', '구직자'], ['postings', '채용'], ['attendance', '근태'],
   ['leaves', '휴가'], ['tasks', '업무'], ['work-logs', '업무일지'], ['counseling', '상담'], ['resignations', '퇴사 신청'], ['messages', '쪽지'], ['notices', '공지사항'], ['me', '내 정보']]
-export const SA_MENU: Menu = [['', '대시보드'], ['companies', '기업 관리'], ['users', '계정 관리'], ['announcements', '공지사항'], ['me', '내 정보']]
+export const SA_MENU: Menu = [['', '대시보드'], ['companies', '기업 관리'], ['users', '계정 관리'], ['announcements', '공지사항'], ['messages', '받은 쪽지'], ['me', '내 정보']]
 
 export function AdminLayout({ base, menu, onToggleTheme }: { base: string; menu: Menu; onToggleTheme: () => void }) {
   const { me } = useAuth()
   const loc = useLocation()
   const W = 220
-  const active = (p: string) => (p === '' ? loc.pathname === base : loc.pathname.startsWith(`${base}/${p}`))
+  // 'me'가 'messages'에도 걸리지 않도록 경로 조각 단위로 비교한다
+  const active = (p: string) => (p === '' ? loc.pathname === base : loc.pathname === `${base}/${p}` || loc.pathname.startsWith(`${base}/${p}/`))
   return (
     <Box sx={{ display: 'flex', minHeight: '100vh' }}>
       <AppBar position="fixed" sx={{ zIndex: 1201, bgcolor: tokens.navy[950] }} elevation={0}>
         <Toolbar>
           <Typography component={RLink} to="/" sx={{ fontWeight: 800, color: tokens.mint[500], textDecoration: 'none', mr: 2 }}>my-vdream</Typography>
           <Typography sx={{ flex: 1, color: '#FFFFFF' }}>{lb(me?.role)} · {me?.name}{me?.companyName ? ` · ${me.companyName}` : ''}</Typography>
-          <Box sx={{ color: '#FFFFFF', display: 'flex', alignItems: 'center' }}><RoleSwitcher /><ThemeToggle onToggle={onToggleTheme} />{me?.role !== 'SYSTEM_ADMIN' && <UnreadBadges base={base} />}</Box>
+          <Box sx={{ color: '#FFFFFF', display: 'flex', alignItems: 'center' }}><RoleSwitcher /><ThemeToggle onToggle={onToggleTheme} /><UnreadBadges base={base} /></Box>
         </Toolbar>
       </AppBar>
       <Drawer variant="permanent" sx={{ width: W, '& .MuiDrawer-paper': { width: W, boxSizing: 'border-box' } }}>
@@ -81,7 +82,6 @@ function Dashboard() {
   const [all, setAll] = useState(false)
   const q = useQ<any>(['dash', all], '/dashboard', { all_companies: all })
   const d = q.data
-  const prev = (() => { const t = new Date(); t.setMonth(t.getMonth() - 1); return ym(t) })()
   return (
     <Box>
       <PageTitle action={isVM && <FormControlLabel control={<Checkbox checked={all} onChange={(e) => setAll(e.target.checked)} />} label="전체 기업 보기" />}>
@@ -145,7 +145,7 @@ function Workers() {
         { label: '장애', render: (r: any) => `${lb(r.disabilityType)} · ${lb(r.disabilityDegree)}` },
         { label: '입사일', render: (r: any) => r.startDate }, { label: '퇴사일', render: (r: any) => r.endDate ?? '-' },
         { label: '주 소정', render: (r: any) => r.contract ? `${r.contract.weeklyWorkHours}h` : '-' },
-        { label: '상태', render: (r: any) => <StatusChip value={r.status} /> }]} />}
+        { label: '상태', render: (r: any) => <StatusChip value={r.status} label={lbIn('employment', r.status)} /> }]} />}
     </Box>
   )
 }
@@ -173,11 +173,11 @@ function WorkerDetail() {
         <>
           <PageTitle>{e.workerName} <Typography component="span" color="text.secondary">{e.companyName} · {lb(e.disabilityType)} {lb(e.disabilityDegree)}</Typography></PageTitle>
           <Stack direction="row" flexWrap="wrap" gap={2} sx={{ mb: 2 }}>
-            <Stat label="재직 상태" value={lb(e.status)} hint={`${e.startDate} ~ ${e.endDate ?? ''}`} />
+            <Stat label="재직 상태" value={lbIn('employment', e.status)} hint={`${e.startDate} ~ ${e.endDate ?? ''}`} />
             {s && <Stat label="이번 달 출근" value={`${s.attended}일`} hint={`지각 ${s.late} · 결근 ${s.absent}`} />}
             {st && <Stat label="이번 달 업무일지 제출률" value={`${st.submitRate}%`} hint={hm(st.totalMinutes)} />}
             <Stat label="업무" value={`진행 ${tk.filter((t) => t.status === 'IN_PROGRESS').length}건`} hint={`완료 ${tk.filter((t) => t.status === 'COMPLETED').length} · 기한 초과 ${tk.filter((t) => t.overdue).length}`} />
-            {lb2 && <Stat label={`${lb2.year}년 연차`} value={`잔여 ${lb2.remaining}일`} hint={`부여 ${lb2.granted} · 사용 ${lb2.used}`} />}
+            {lb2 && <Stat label={`${lb2.year}년 연차`} value={`잔여 ${lb2.remaining}일`} hint={`부여 ${lb2.granted} · 사용 ${lb2.used} · 승인 대기 ${lb2.pending}`} />}
           </Stack>
           <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
             <Tab label="근로계약" /><Tab label="이력서" />{isVM && <Tab label="상담 이력" />}
@@ -203,7 +203,7 @@ function ResumeView({ workerId }: { workerId: number }) {
         ['희망 직무', (p.desiredJobFields ?? '').split(',').map((x: string) => L[x] ?? x).join(', ')], ['보유 기술', p.skills], ['자기소개', p.introduction]]
         .map(([k, v]) => <Typography key={k}><b>{k}</b> {v || '-'}</Typography>)}
       <Typography sx={{ mt: 1, fontWeight: 700 }}>학력</Typography>
-      {r.educations.map((x: any) => <Typography key={x.id}>{x.institution} {lb(x.type)} {x.major ?? ''} ({lb(x.status)})</Typography>)}
+      {r.educations.map((x: any) => <Typography key={x.id}>{x.institution} {lbIn('educationType', x.type)} {x.major ?? ''} ({lbIn('educationStatus', x.status)})</Typography>)}
       <Typography sx={{ mt: 1, fontWeight: 700 }}>경력</Typography>
       {r.careers.map((x: any) => <Typography key={x.id}>{x.institution} · {x.duties} ({x.startDate}~{x.endDate ?? ''})</Typography>)}
     </Section>
@@ -215,7 +215,7 @@ function ContractForm({ emp }: { emp: any }) {
   const [f, setF] = useState<any>(emp.contract ?? {})
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value })
   const fields: [string, string, string?][] = [['startDate', '계약 시작일', 'date'], ['endDate', '계약 종료일', 'date'], ['workLocation', '근무 장소'], ['jobDescription', '업무 내용'],
-    ['workDays', '근무 요일 (MON,TUE,...)'], ['workStartTime', '소정 근로 시작', 'time'], ['workEndTime', '소정 근로 종료', 'time'], ['breakMinutes', '휴게(분)', 'number'],
+    ['workStartTime', '소정 근로 시작', 'time'], ['workEndTime', '소정 근로 종료', 'time'], ['breakMinutes', '휴게(분)', 'number'],
     ['weeklyWorkHours', '주 소정근로시간', 'number'], ['annualLeaveDays', '연차 부여일수', 'number'], ['salaryAmount', '급여(원)', 'number'], ['equipmentSupport', '지원 장비'], ['note', '비고']]
   return (
     <Section title="근로계약 (재직당 1건)">
@@ -225,6 +225,7 @@ function ContractForm({ emp }: { emp: any }) {
         <TextField select label="급여 형태" value={f.salaryType ?? ''} onChange={set('salaryType')} sx={{ minWidth: 140 }}>{['MONTHLY', 'HOURLY'].map((x) => <MenuItem key={x} value={x}>{L[x]}</MenuItem>)}</TextField>
         {fields.map(([k, l, t]) => <TextField key={k} label={l} type={t ?? 'text'} value={f[k] ?? ''} onChange={set(k)} InputLabelProps={{ shrink: true }} sx={{ minWidth: 200 }} />)}
       </Stack>
+      <Box sx={{ mt: 2 }}><WorkDaysField value={f.workDays ?? ''} onChange={(v) => setF({ ...f, workDays: v })} /></Box>
       <Button variant="contained" sx={{ mt: 2 }} onClick={() => a.run(() => put(`/employments/${emp.id}/contract`, {
         contractType: f.contractType, startDate: f.startDate, endDate: f.endDate || null, workType: f.workType, workLocation: f.workLocation, jobDescription: f.jobDescription,
         workDays: f.workDays, workStartTime: f.workStartTime, workEndTime: f.workEndTime, breakMinutes: Number(f.breakMinutes), weeklyWorkHours: Number(f.weeklyWorkHours),
@@ -237,6 +238,7 @@ function ContractForm({ emp }: { emp: any }) {
 }
 
 function Seekers() {
+  const nav = useNavigate()
   const [field, setField] = useState('')
   const [dtype, setDtype] = useState('')
   const [name, setName] = useState('')
@@ -253,12 +255,17 @@ function Seekers() {
         <TextField size="small" label="이름 검색" value={name} onChange={(e) => setName(e.target.value)} />
       </Stack>
       <Loading q={q0} />
-      {q.data && <DataTable caption="구직중 근로자" rows={q.data} cols={[{ label: '이름', render: (r: any) => r.name }, { label: '장애', render: (r: any) => `${lb(r.disabilityType)} ${lb(r.disabilityDegree)}` },
+      {q.data && <DataTable caption="구직중 근로자" rows={q.data} onRow={(r: any) => nav(`/admin/resume/${r.userId}`)} cols={[{ label: '이름', render: (r: any) => r.name }, { label: '장애', render: (r: any) => `${lb(r.disabilityType)} ${lb(r.disabilityDegree)}` },
         { label: '희망 직무', render: (r: any) => (r.desiredJobFields ?? '').split(',').map((x: string) => L[x] ?? x).join(', ') }, { label: '자기소개', render: (r: any) => r.introduction }]} />}
       <Section title="전체 근로자 (대리 구직 등록)">
         {w.data && <DataTable caption="전체 근로자" rows={w.data} cols={[{ label: '이름', render: (r: any) => r.name }, { label: '재직', render: (r: any) => r.companyName ?? '-' },
           { label: '구직', render: (r: any) => <StatusChip value={r.jobSeekingStatus} /> },
-          { label: '', render: (r: any) => !r.companyName && r.jobSeekingStatus !== 'SEEKING' && <Button size="small" onClick={() => a.run(() => post(`/resumes/${r.id}/job-seeking`, { seeking: true }), `${r.name}님을 구직 등록했습니다.`)}>구직 등록</Button> }]} />}
+          { label: '', render: (r: any) => <>
+            <Button size="small" onClick={() => nav(`/admin/resume/${r.id}`)}>이력서</Button>
+            {!r.companyName && (r.jobSeekingStatus === 'SEEKING'
+              ? <Button size="small" color="error" onClick={() => a.run(() => post(`/resumes/${r.id}/job-seeking`, { seeking: false }), `${r.name}님의 구직 등록을 해제했습니다.`)}>구직 해제</Button>
+              : <Button size="small" onClick={() => a.run(() => post(`/resumes/${r.id}/job-seeking`, { seeking: true }), `${r.name}님을 구직 등록했습니다.`)}>구직 등록</Button>)}
+          </> }]} />}
         <Status msg={a.msg} />
       </Section>
     </Box>
@@ -315,7 +322,7 @@ function Postings() {
 
 const EMPTY_POSTING = { title: '', jobField: 'DATA_LABELING', mainDuties: '', workType: 'REMOTE', workLocation: '', workDays: 'MON,TUE,WED,THU,FRI', workStartTime: '09:00', workEndTime: '18:00',
   weeklyWorkHours: 40, salaryType: 'MONTHLY', salaryAmount: 2200000, benefits: '', equipmentSupport: '', requirements: '', expectedStartDate: ymd(), contractType: 'INDEFINITE',
-  headcount: 1, description: '', deadlineDate: '' }
+  headcount: 1, description: '', deadlineDate: '', expectedEndDate: '' }
 
 function PostingForm() {
   const { id } = useParams()
@@ -346,7 +353,7 @@ function PostingForm() {
         <Stack direction="row" gap={2} flexWrap="wrap">
           <TextField select label="근무 형태" value={f.workType} onChange={set('workType')} sx={{ minWidth: 140 }}>{['REMOTE', 'HYBRID'].map((x) => <MenuItem key={x} value={x}>{L[x]}</MenuItem>)}</TextField>
           {f.workType === 'HYBRID' && <TextField label="출근 장소" value={f.workLocation ?? ''} onChange={set('workLocation')} />}
-          <TextField label="근무 요일" value={f.workDays} onChange={set('workDays')} />
+          <WorkDaysField value={f.workDays ?? ''} onChange={(v) => setF({ ...f, workDays: v })} />
           <TextField type="time" label="시작" value={f.workStartTime} onChange={set('workStartTime')} InputLabelProps={{ shrink: true }} />
           <TextField type="time" label="종료" value={f.workEndTime} onChange={set('workEndTime')} InputLabelProps={{ shrink: true }} />
           <TextField type="number" label="주 소정근로시간" value={f.weeklyWorkHours} onChange={set('weeklyWorkHours')} />
@@ -359,6 +366,7 @@ function PostingForm() {
         </Stack>
         <Stack direction="row" gap={2}>
           <TextField type="date" label="근무 시작 예정일" value={f.expectedStartDate ?? ''} onChange={set('expectedStartDate')} InputLabelProps={{ shrink: true }} />
+          {f.contractType === 'FIXED_TERM' && <TextField type="date" label="계약 종료 예정일" value={f.expectedEndDate ?? ''} onChange={set('expectedEndDate')} InputLabelProps={{ shrink: true }} />}
           <TextField type="date" label="마감 예정일" value={f.deadlineDate ?? ''} onChange={set('deadlineDate')} InputLabelProps={{ shrink: true }} />
         </Stack>
         <TextField label="지원 장비" value={f.equipmentSupport ?? ''} onChange={set('equipmentSupport')} />
@@ -392,6 +400,12 @@ function PostingDetail() {
           <PageTitle action={<StatusChip value={p.status} />}>{p.title}</PageTitle>
           <Typography color="text.secondary" sx={{ mb: 2 }}>{p.companyName} · {lb(p.jobField)} · {lb(p.workType)} · 주 {p.weeklyWorkHours}시간 · {lb(p.salaryType)} {p.salaryAmount.toLocaleString()}원 · 작성 {lb(p.authorType)}</Typography>
           {p.rejectReason && p.status === 'REJECTED' && <Alert severity="warning" sx={{ mb: 2 }}>반려 사유: {p.rejectReason}</Alert>}
+          <Section title="공고 내용">
+            {([['주요 업무', p.mainDuties], ['근무 시간', `${daysKo(p.workDays)} ${p.workStartTime}~${p.workEndTime}`], ['출근 장소', p.workLocation], ['계약 형태', `${lb(p.contractType)}${p.expectedEndDate ? ` (~${p.expectedEndDate})` : ''}`],
+              ['모집 인원', `${p.headcount}명`], ['근무 시작 예정일', p.expectedStartDate], ['마감 예정일', p.deadlineDate], ['지원 장비', p.equipmentSupport], ['복리후생', p.benefits],
+              ['필요 역량·우대', p.requirements], ['상세 설명', p.description]] as [string, string | null][]).filter(([, v]) => v)
+              .map(([k, v]) => <Typography key={k} sx={{ whiteSpace: 'pre-wrap' }}><b>{k}</b> {v}</Typography>)}
+          </Section>
           <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mb: 2 }}>
             {['DRAFT', 'REJECTED', 'PUBLISHED'].includes(p.status) && <Button variant="outlined" onClick={() => nav(`/admin/postings/${id}/edit`)}>수정</Button>}
             {!isVM && ['DRAFT', 'REJECTED'].includes(p.status) && <Button variant="contained" onClick={() => act('submit', '승인을 요청했습니다.')}>승인 요청</Button>}
@@ -448,9 +462,33 @@ function ApplicationActions({ app }: { app: any }) {
   )
 }
 
+/** 지원자·구직자 이력서. 매니저는 대리 작성과 구직 등록·해제를 할 수 있다 (RESM-008, REGI-002·003) */
 function ResumePage() {
   const { id } = useParams()
-  return <Box><BackLink /><PageTitle>지원자 이력서</PageTitle><ResumeView workerId={Number(id)} /></Box>
+  const { me } = useAuth()
+  const workerId = Number(id)
+  const isVM = me?.role === 'VDREAM_MANAGER'
+  const q = useQ<any>(['resume', workerId], `/resumes/${workerId}`)
+  const a = useAct()
+  const seeking = q.data?.profile?.jobSeekingStatus === 'SEEKING'
+  const employed = q.data?.employmentHistory?.some((h: any) => h.status !== 'RESIGNED')
+  return (
+    <Box>
+      <BackLink />
+      <PageTitle>{q.data ? `${q.data.user.name} 이력서` : '이력서'}</PageTitle>
+      {isVM && q.data && (
+        <Section title="구직 등록">
+          <Stack direction="row" gap={2} alignItems="center">
+            <StatusChip value={q.data.profile?.jobSeekingStatus} />
+            {!employed && <Button variant="outlined" onClick={() => a.run(() => post(`/resumes/${workerId}/job-seeking`, { seeking: !seeking }), seeking ? '구직 등록을 해제했습니다.' : '구직 등록했습니다. 근로자에게 알렸어요.')}>
+              {seeking ? '구직 등록 해제' : '대리 구직 등록'}</Button>}
+          </Stack>
+          <Status msg={a.msg} />
+        </Section>
+      )}
+      {isVM ? <ResumeEditor workerId={workerId} compact /> : <ResumeView workerId={workerId} />}
+    </Box>
+  )
 }
 
 // ---------------- Attendance ----------------
@@ -477,7 +515,7 @@ function Attendance() {
             { label: '날짜', render: (d: any) => d.date }, { label: '상태', render: (d: any) => d.status ? <StatusChip value={d.status} label={`${lb(d.status)}${d.computed ? ' (계산)' : ''}`} /> : '-' },
             { label: '출근', render: (d: any) => kst(d.record?.checkInAt, false) }, { label: '퇴근', render: (d: any) => kst(d.record?.checkOutAt, false) },
             { label: '사유·정정', render: (d: any) => d.record?.correctionNote ?? d.record?.workerLateReason ?? '' },
-            { label: '', render: (d: any) => me?.role === 'COMPANY_MANAGER' && <Button size="small" onClick={() => setFix({ date: d.date, status: d.status ?? 'NORMAL', checkIn: '', checkOut: '', note: '' })}>정정</Button> }]} />
+            { label: '', render: (d: any) => me?.role === 'COMPANY_MANAGER' && <Button size="small" onClick={() => setFix({ date: d.date, status: d.status ?? 'NORMAL', checkIn: kstTime(d.record?.checkInAt), checkOut: kstTime(d.record?.checkOutAt), note: '' })}>정정</Button> }]} />
         </Section>
       )}
       <Status msg={a.msg} />
@@ -485,11 +523,11 @@ function Attendance() {
         <DialogTitle>{fix?.date} 근태 정정</DialogTitle>
         <DialogContent><Stack spacing={2} sx={{ mt: 1 }}>
           <TextField type="time" label="출근" value={fix?.checkIn ?? ''} onChange={(e) => setFix({ ...fix, checkIn: e.target.value })} InputLabelProps={{ shrink: true }} />
-          <TextField type="time" label="퇴근" value={fix?.checkOut ?? ''} onChange={(e) => setFix({ ...fix, checkOut: e.target.value })} InputLabelProps={{ shrink: true }} />
+          <TextField type="time" label="퇴근" value={fix?.checkOut ?? ''} onChange={(e) => setFix({ ...fix, checkOut: e.target.value })} InputLabelProps={{ shrink: true }} helperText="시각을 비워 두면 기존 기록을 유지합니다." />
           <TextField select label="상태" value={fix?.status ?? ''} onChange={(e) => setFix({ ...fix, status: e.target.value })}>{['NORMAL', 'LATE', 'EARLY_LEAVE', 'LATE_EARLY_LEAVE', 'ABSENT', 'ON_LEAVE'].map((x) => <MenuItem key={x} value={x}>{L[x]}</MenuItem>)}</TextField>
           <TextField label="정정 사유" value={fix?.note ?? ''} onChange={(e) => setFix({ ...fix, note: e.target.value })} />
         </Stack></DialogContent>
-        <DialogActions><Button onClick={() => setFix(null)}>닫기</Button><Button variant="contained" disabled={!fix?.note} onClick={() => {
+        <DialogActions><Button onClick={() => setFix(null)}>닫기</Button><Button variant="contained" disabled={!fix?.note?.trim()} onClick={() => {
           const b = { employmentId: emp, workDate: fix.date, checkIn: fix.checkIn || null, checkOut: fix.checkOut || null, status: fix.status, note: fix.note }
           setFix(null); a.run(() => put('/attendance/correct', b), '근태를 정정했습니다.')
         }}>저장</Button></DialogActions>
@@ -520,12 +558,12 @@ function Leaves() {
           </Section>
           <Section title="연차 현황">
             <DataTable caption="연차 현황" rows={q.data.balances} cols={[{ label: '근로자', render: (r: any) => r.workerName }, { label: '부여', render: (r: any) => r.granted },
-              { label: '사용', render: (r: any) => r.used }, { label: '잔여', render: (r: any) => r.remaining },
+              { label: '사용', render: (r: any) => r.used }, { label: '승인 대기', render: (r: any) => r.pending }, { label: '잔여', render: (r: any) => r.remaining },
               { label: '', render: (r: any) => isCM && <Button size="small" onClick={() => { const v = prompt('부여 연차일수', String(r.granted)); if (v) a.run(() => put('/leave-grants', { employmentId: r.employmentId, year: r.year, grantedDays: Number(v) }), '연차를 저장했습니다.') }}>부여일수 수정</Button> }]} />
           </Section>
         </>
       )}
-      <PromptDialog open={!!rej} title="휴가 반려" label="반려 사유" onClose={() => setRej(null)} onOk={(v) => a.run(() => post(`/leaves/${rej}/reject`, { note: v }), '반려했습니다.')} okText="반려" />
+      <PromptDialog open={!!rej} title="휴가 반려" label="반려 사유" required onClose={() => setRej(null)} onOk={(v) => a.run(() => post(`/leaves/${rej}/reject`, { note: v }), '반려했습니다.')} okText="반려" />
     </Box>
   )
 }
@@ -550,16 +588,16 @@ function Tasks() {
       <Status msg={a.msg} />
       <Loading q={q} />
       {q.data && <DataTable caption="업무 목록" rows={q.data} onRow={(r: any) => nav(`/admin/tasks/${r.id}`)} cols={[
-        { label: '업무', render: (r: any) => r.title }, { label: '근로자', render: (r: any) => r.workerName }, { label: '우선순위', render: (r: any) => lb(r.priority) },
+        { label: '업무', render: (r: any) => r.title }, { label: '근로자', render: (r: any) => r.workerName }, { label: '우선순위', render: (r: any) => lbIn('priority', r.priority) },
         { label: '기한', render: (r: any) => <>{r.dueDate ?? '-'} {r.overdue && <StatusChip value="ABSENT" label="기한 초과" />}</> },
         { label: '누적', render: (r: any) => hm(r.totalMinutes) }, { label: '상태', render: (r: any) => <><StatusChip value={r.status} />{r.employmentEnded && <Chip size="small" label="재직 종료" sx={{ ml: 0.5 }} />}</> }]} />}
       <Dialog open={open} onClose={() => setOpen(false)} fullWidth>
         <DialogTitle>업무 배정</DialogTitle>
         <DialogContent><Stack spacing={2} sx={{ mt: 1 }}>
-          <TextField select label="근로자" value={f.employmentId} onChange={(e) => setF({ ...f, employmentId: e.target.value })}>{emps.data?.map((e) => <MenuItem key={e.id} value={e.id}>{e.workerName} ({lb(e.status)})</MenuItem>)}</TextField>
+          <TextField select label="근로자" value={f.employmentId} onChange={(e) => setF({ ...f, employmentId: e.target.value })}>{emps.data?.map((e) => <MenuItem key={e.id} value={e.id}>{e.workerName} ({lbIn('employment', e.status)})</MenuItem>)}</TextField>
           <TextField label="제목" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} />
           <TextField label="내용" multiline minRows={3} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
-          <TextField select label="우선순위" value={f.priority} onChange={(e) => setF({ ...f, priority: e.target.value })}>{['LOW', 'NORMAL', 'HIGH'].map((x) => <MenuItem key={x} value={x}>{L[x] ?? '보통'}</MenuItem>)}</TextField>
+          <TextField select label="우선순위" value={f.priority} onChange={(e) => setF({ ...f, priority: e.target.value })}>{['LOW', 'NORMAL', 'HIGH'].map((x) => <MenuItem key={x} value={x}>{lbIn('priority', x)}</MenuItem>)}</TextField>
           <TextField type="date" label="기한" value={f.dueDate} onChange={(e) => setF({ ...f, dueDate: e.target.value })} InputLabelProps={{ shrink: true }} />
         </Stack></DialogContent>
         <DialogActions><Button onClick={() => setOpen(false)}>닫기</Button><Button variant="contained" disabled={!f.employmentId || !f.title} onClick={() => {
@@ -586,7 +624,7 @@ function TaskDetail() {
       {t && (
         <>
           <PageTitle action={<StatusChip value={t.status} />}>{t.title}</PageTitle>
-          <Typography color="text.secondary">{t.workerName} · 우선순위 {lb(t.priority)} · 기한 {t.dueDate ?? '없음'} · 누적 {hm(t.totalMinutes)}</Typography>
+          <Typography color="text.secondary">{t.workerName} · 우선순위 {lbIn('priority', t.priority)} · 기한 {t.dueDate ?? '없음'} · 누적 {hm(t.totalMinutes)}</Typography>
           <Typography sx={{ whiteSpace: 'pre-wrap', my: 2 }}>{t.description}</Typography>
           {t.completionNote && <Alert severity="success">완료 메모: {t.completionNote}</Alert>}
           {isCM && <Stack direction="row" gap={1} sx={{ my: 2 }}>
@@ -610,7 +648,7 @@ function TaskDetail() {
           const b = { employmentId: t.employmentId, ...edit, dueDate: edit.dueDate || null }; setEdit(null); a.run(() => put(`/tasks/${id}`, b), '업무를 수정했습니다. 근로자에게 알렸어요.')
         }}>저장</Button></DialogActions>
       </Dialog>
-      <PromptDialog open={!!dlg} title={dlg === 'cancel' ? '업무 취소' : '업무 재오픈'} label="사유" onClose={() => setDlg(null)} onOk={(v) => a.run(() => post(`/tasks/${id}/${dlg}`, { note: v }), dlg === 'cancel' ? '취소했습니다.' : '재오픈했습니다.')} />
+      <PromptDialog open={!!dlg} title={dlg === 'cancel' ? '업무 취소' : '업무 재오픈'} label="사유" required onClose={() => setDlg(null)} onOk={(v) => a.run(() => post(`/tasks/${id}/${dlg}`, { note: v }), dlg === 'cancel' ? '취소했습니다.' : '재오픈했습니다.')} />
     </Box>
   )
 }
@@ -667,8 +705,8 @@ function WorkLogDetail() {
       {w && (
         <>
           <PageTitle action={<StatusChip value={w.status} />}>{w.workerName} · {w.workDate} 업무일지</PageTitle>
-          <Typography sx={{ mb: 1 }}><b>요약</b> {w.summary}</Typography>
-          <Typography sx={{ mb: 2 }}><b>특이사항</b> {w.issues ?? '-'}</Typography>
+          <Typography sx={{ mb: 1 }}><b>요약</b> {w.summary || '-'}</Typography>
+          <Typography sx={{ mb: 2 }}><b>특이사항</b> {w.issues || '-'}</Typography>
           <DataTable caption="업무일지 항목" rows={w.entries} cols={[{ label: '업무', render: (e: any) => <>{e.title}{e.taskId && <Chip size="small" label="배정 업무" sx={{ ml: 1 }} />}</> },
             { label: '수행 내용', render: (e: any) => e.content }, { label: '소요', render: (e: any) => hm(e.minutes) }]} />
           <Typography sx={{ mt: 1 }}>합계 {hm(w.totalMinutes)} · 제출 {kst(w.submittedAt)}</Typography>
@@ -707,7 +745,7 @@ function CounselingList({ workerId }: { workerId?: number }) {
   const chart = [...(q.data ?? [])].reverse().map((r) => ({ date: r.counseledAt.slice(5, 10), score: r.conditionScore }))
   return (
     <Box>
-      {!workerId && <PageTitle action={<Button variant="contained" onClick={() => setOpen(true)}>상담보고서 작성</Button>}>상담보고서</PageTitle>}
+      {!workerId && <PageTitle action={<Button variant="contained" onClick={() => { setF(blank); setOpen(true) }}>상담보고서 작성</Button>}>상담보고서</PageTitle>}
       {workerId && <Button variant="contained" sx={{ mb: 2 }} onClick={() => { setF(blank); setOpen(true) }}>상담보고서 작성</Button>}
       {!workerId && (
         <Stack direction="row" gap={2} sx={{ mb: 2 }} flexWrap="wrap">
@@ -727,7 +765,7 @@ function CounselingList({ workerId }: { workerId?: number }) {
       {q.data && <DataTable caption="상담보고서" rows={q.data} cols={[{ label: '일시', render: (r: any) => kst(r.counseledAt) }, { label: '근로자', render: (r: any) => r.workerName },
         { label: '기업', render: (r: any) => r.companyName ?? '-' }, { label: '방식', render: (r: any) => lb(r.method) }, { label: '주제', render: (r: any) => r.topic },
         { label: '점수', render: (r: any) => `${r.conditionScore}/5` }, { label: '내용', render: (r: any) => r.content }, { label: '후속 조치', render: (r: any) => r.followUp },
-        { label: '', render: (r: any) => <><Button size="small" onClick={() => startEdit(r)}>수정</Button><Button size="small" color="error" onClick={() => { if (confirm('이 상담보고서를 삭제할까요?')) a.run(() => del(`/counseling/${r.id}`), '삭제했습니다.') }}>삭제</Button></> }]} />}
+        { label: '', render: (r: any) => <Box sx={{ whiteSpace: 'nowrap' }}><Button size="small" onClick={() => startEdit(r)}>수정</Button><Button size="small" color="error" onClick={() => { if (confirm('이 상담보고서를 삭제할까요?')) a.run(() => del(`/counseling/${r.id}`), '삭제했습니다.') }}>삭제</Button></Box> }]} />}
       <Dialog open={open} onClose={() => setOpen(false)} fullWidth>
         <DialogTitle>{f.id ? '상담보고서 수정' : '상담보고서 작성'}</DialogTitle>
         <DialogContent><Stack spacing={2} sx={{ mt: 1 }}>
@@ -786,7 +824,7 @@ const kstLocal = (iso: string) => new Date(new Date(iso).getTime() + 9 * 3600e3)
 
 const REC_COLOR: Record<string, string> = { DOUBLE: 'success', SINGLE: 'success', EXCLUDED: 'error', NEEDS_REVIEW: 'warning' }
 
-function defaultFrom() { const t = new Date(); t.setMonth(t.getMonth() - 2); return ym(t) }
+const defaultFrom = () => monthsAgo(2)
 
 function Report() {
   const sp = new URLSearchParams(useLocation().search)
@@ -884,7 +922,7 @@ function ReportPrint() {
             ['장애정도', lb(w.person.disabilityDegree)], ['재직 기간', `${w.person.startDate} ~ ${w.person.endDate ?? ''}`]])}
           <h2 style={{ fontSize: 15 }}>2. 근로조건</h2>
           {w.conditions ? tbl([['계약', `${lb(w.conditions.contractType)} (${w.conditions.contractStart} ~ ${w.conditions.contractEnd ?? '정함 없음'})`], ['근무 형태·장소', `${lb(w.conditions.workType)} · ${w.conditions.workLocation}`],
-            ['근무 요일·시간', `${w.conditions.workDays} ${w.conditions.workTime} (휴게 ${w.conditions.breakMinutes}분)`], ['소정근로시간', `주 ${w.conditions.weeklyHours}시간 · 월 ${w.conditions.monthlyHours}시간`],
+            ['근무 요일·시간', `${daysKo(w.conditions.workDays)} ${w.conditions.workTime} (휴게 ${w.conditions.breakMinutes}분)`], ['소정근로시간', `주 ${w.conditions.weeklyHours}시간 · 월 ${w.conditions.monthlyHours}시간`],
             ['급여', `${lb(w.conditions.salaryType)} ${w.conditions.salaryAmount.toLocaleString()}원 · 시급 환산 ${w.conditions.hourlyWage.toLocaleString()}원 · 최저임금(${w.conditions.minimumWage.toLocaleString()}원) ${w.conditions.wageCheck}`],
             ['4대보험', Object.entries(w.conditions.insurance).filter(([, v]) => v).map(([k]) => ({ employment: '고용', accident: '산재', pension: '연금', health: '건강' } as any)[k]).join(', ')]]) : <p>근로계약 정보 없음</p>}
           <h2 style={{ fontSize: 15 }}>3. 근태 실적</h2>

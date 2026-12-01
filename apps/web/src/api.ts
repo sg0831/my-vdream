@@ -41,7 +41,15 @@ export async function download(url: string, params: object, fallbackName: string
   a.click()
   URL.revokeObjectURL(a.href)
 }
-export async function openFile(id: number) {
-  const r = await get<{ url: string }>(`/files/${id}/url`)
-  window.open(r.url, '_blank')
+export async function openFile(id: number): Promise<void> {
+  // 클릭 직후에 창을 먼저 열어야 Safari 등의 팝업 차단에 걸리지 않는다
+  const w = window.open('', '_blank')
+  try {
+    const r = await get<{ url: string }>(`/files/${id}/url`)
+    if (w) w.location.href = r.url
+    else location.href = r.url
+  } catch (e) {
+    w?.close()
+    throw e
+  }
 }

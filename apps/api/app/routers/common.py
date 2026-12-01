@@ -99,8 +99,10 @@ class MeIn(In):
 
 @router.patch("/auth/me")
 def update_me(body: MeIn, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    if not body.name.strip():
+        raise AppError("VALIDATION_ERROR", "이름을 입력해 주세요.")
     u = db.get(M.User, user.id)
-    u.name, u.phone, u.email = body.name, body.phone, body.email
+    u.name, u.phone, u.email = body.name.strip(), body.phone, body.email
     db.commit()
     return ok(user_summary(db, u))
 
@@ -117,8 +119,7 @@ def change_pw(body: PwIn, user: CurrentUser = Depends(get_current_user), db: Ses
     u = db.get(M.User, user.id)
     if not check_pw(body.current_password, u.password_hash):
         raise AppError("INVALID_PASSWORD", "현재 비밀번호가 올바르지 않습니다.")
-    if len(body.new_password) < 8:
-        raise AppError("WEAK_PASSWORD", "비밀번호는 8자 이상이어야 합니다.")
+    _check_password(body.new_password)
     u.password_hash = hash_pw(body.new_password)
     db.commit()
     return ok(True)
@@ -288,10 +289,14 @@ def update_company(cid: int, body: CompanyIn, user: CurrentUser = Depends(requir
 
 
 @router.get("/users")
-def users(role: UserRole | None = None, q: str | None = None, user: CurrentUser = Depends(require(SA)), db: Session = Depends(get_db)):
+def users(role: UserRole | None = None, company_id: int | None = None, status: UserStatus | None = None, q: str | None = None, user: CurrentUser = Depends(require(SA)), db: Session = Depends(get_db)):
     qq = db.query(M.User).filter(M.User.deleted_at.is_(None))
     if role:
         qq = qq.filter(M.User.role == role)
+    if company_id:
+        qq = qq.filter(M.User.company_id == company_id)
+    if status:
+        qq = qq.filter(M.User.status == status)
     if q:
         qq = qq.filter((M.User.name.contains(q)) | (M.User.login_id.contains(q)))
     return ok([ser(u, companyName=u.company.name if u.company else None) for u in qq.order_by(M.User.role, M.User.name)])
@@ -308,14 +313,31 @@ class UserIn(In):
     status: UserStatus = UserStatus.ACTIVE
 
 
+MIN_PASSWORD_LENGTH = 8
+
+
+def _check_password(pw: str) -> None:
+    if len(pw) < MIN_PASSWORD_LENGTH:
+        raise AppError("WEAK_PASSWORD", f"비밀번호는 {MIN_PASSWORD_LENGTH}자 이상이어야 합니다.")
+
+
+def _check_company(db: Session, role: UserRole, company_id: int | None) -> None:
+    if role != CM:
+        return
+    if not company_id or not db.get(M.Company, company_id):
+        raise AppError("COMPANY_REQUIRED", "기업 담당자는 소속 기업이 필요합니다.")
+
+
 @router.post("/users")
 def create_user(body: UserIn, user: CurrentUser = Depends(require(SA)), db: Session = Depends(get_db)):
-    if body.role == CM and not body.company_id:
-        raise AppError("COMPANY_REQUIRED", "기업 담당자는 소속 기업이 필요합니다.")
+    if not body.login_id.strip() or not body.name.strip():
+        raise AppError("VALIDATION_ERROR", "아이디와 이름을 입력해 주세요.")
+    _check_company(db, body.role, body.company_id)
+    _check_password(body.password or "")
     if db.query(M.User).filter(M.User.login_id == body.login_id).first():
         raise AppError("LOGIN_ID_TAKEN", "이미 사용 중인 아이디입니다.")
     u = M.User(login_id=body.login_id, name=body.name, role=body.role, phone=body.phone, email=body.email,
-               company_id=body.company_id if body.role == CM else None, password_hash=hash_pw(body.password or "changeme123"))
+               company_id=body.company_id if body.role == CM else None, password_hash=hash_pw(body.password or ""))
     db.add(u)
     db.flush()
     if body.role == WK:
@@ -327,15 +349,19 @@ def create_user(body: UserIn, user: CurrentUser = Depends(require(SA)), db: Sess
 @router.put("/users/{uid}")
 def update_user(uid: int, body: UserIn, user: CurrentUser = Depends(require(SA)), db: Session = Depends(get_db)):
     u = db.get(M.User, uid)
-    if not u:
+    if not u or u.deleted_at:
         raise not_found("계정")
     if u.is_demo and body.status != UserStatus.ACTIVE:
         raise AppError("DEMO_ACCOUNT_PROTECTED", "데모 계정은 비활성화할 수 없습니다.", 403)
-    u.name, u.phone, u.email, u.status = body.name, body.phone, body.email, body.status
+    if body.password and u.is_demo:
+        raise AppError("DEMO_ACCOUNT_PROTECTED", "데모 계정의 비밀번호는 바꿀 수 없습니다.", 403)
     if u.role == CM and body.company_id:
+        _check_company(db, u.role, body.company_id)
         u.company_id = body.company_id
-    if body.password and not u.is_demo:
+    if body.password:
+        _check_password(body.password)
         u.password_hash = hash_pw(body.password)
+    u.name, u.phone, u.email, u.status = body.name, body.phone, body.email, body.status
     db.commit()
     return ok(ser(u))
 

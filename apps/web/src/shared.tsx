@@ -17,7 +17,8 @@ export function MessagesPage({ base }: { base: string }) {
   return (
     <Box>
       <PageTitle action={me?.role !== 'SYSTEM_ADMIN' && <Button variant="contained" onClick={() => nav(`${base}/messages/new`)}>쪽지 쓰기</Button>}>쪽지</PageTitle>
-      <Tabs value={tab} onChange={(_, v) => setTab(v)} aria-label="쪽지함 종류" sx={{ mb: 1 }}><Tab label="받은 쪽지" /><Tab label="보낸 쪽지" /></Tabs>
+      {/* 시스템관리자는 받기만 한다 (MESG-005) */}
+      {me?.role !== 'SYSTEM_ADMIN' && <Tabs value={tab} onChange={(_, v) => setTab(v)} aria-label="쪽지함 종류" sx={{ mb: 1 }}><Tab label="받은 쪽지" /><Tab label="보낸 쪽지" /></Tabs>}
       {tab === 0 && <FormControlLabel control={<Checkbox checked={unread} onChange={(e) => setUnread(e.target.checked)} />} label="읽지 않은 쪽지만" />}
       <Loading q={q} />
       {q.data && !q.data.length && <Empty text="쪽지가 없습니다." />}

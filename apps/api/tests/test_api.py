@@ -1,6 +1,7 @@
-from datetime import date
-
+import pytest
 from conftest import login
+
+from app.domain import today_kst
 
 
 def test_demo_login_all_roles(client):
@@ -22,13 +23,13 @@ def test_message_recipients_restricted(client):
 def test_manager_can_message_anyone_and_unread(client):
     vm = login(client, "VDREAM_MANAGER")
     r = client.post("/api/v1/messages", headers=vm, json={"audience": "ALL_WORKERS", "title": "공지", "body": "안녕하세요"})
-    assert r.status_code == 200 and r.json()["data"]["recipientCount"] == 9
+    assert r.status_code == 200 and r.json()["data"]["recipientCount"] == 10
     assert client.get("/api/v1/me/unread-counts", headers=login(client, "WORKER")).json()["data"]["messages"] >= 1
 
 
 def test_employment_report(client):
     cm = login(client, "COMPANY_MANAGER")
-    today = date.today()
+    today = today_kst()  # 서버와 같은 KST 기준
     frm = f"{today.year if today.month > 2 else today.year - 1}-{(today.month - 3) % 12 + 1:02d}"
     rep = client.get(f"/api/v1/reports/employment?from={frm}&to={today:%Y-%m}", headers=cm)
     assert rep.status_code == 200, rep.text
@@ -45,12 +46,11 @@ def test_counseling_hidden_from_company(client):
 def test_worker_daily_flow(client):
     wk, cm = login(client, "WORKER"), login(client, "COMPANY_MANAGER")
     today = client.get("/api/v1/attendance/today", headers=wk).json()["data"]
-    if today["isWorkday"]:
-        assert client.post("/api/v1/attendance/check-in", headers=wk).status_code == 200
-    else:
-        return
+    if not today["isWorkday"]:
+        pytest.skip("오늘은 데모 근로자의 근무일이 아니다 (주말)")
+    assert client.post("/api/v1/attendance/check-in", headers=wk).status_code == 200
     task = client.get("/api/v1/tasks", headers=wk).json()["data"][0]
-    d = date.today().isoformat()
+    d = today_kst().isoformat()
     r = client.put(f"/api/v1/work-logs/me/{d}", headers=wk, json={"summary": "테스트", "entries": [{"taskId": task["id"], "title": task["title"], "content": "작업", "minutes": 120}]})
     assert r.status_code == 200, r.text
     wl = client.post(f"/api/v1/work-logs/me/{d}/submit", headers=wk).json()["data"]

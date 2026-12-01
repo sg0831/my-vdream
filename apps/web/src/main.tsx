@@ -43,7 +43,9 @@ function Themed() {
   const [saved, setSaved] = useState<string | null>(() => { try { return localStorage.getItem(MODE_KEY) } catch { return null } })
   const mode = (saved ?? (prefersDark ? 'dark' : 'light')) as 'light' | 'dark'
   const area = loc.pathname.startsWith('/m') ? 'worker' : 'admin'
-  const theme = useMemo(() => makeTheme(area, mode), [area, mode])
+  // 랜딩은 밝은 배경으로 고정한 디자인이라 항상 밝은 테마를 쓴다
+  const pageMode = loc.pathname === '/' ? 'light' : mode
+  const theme = useMemo(() => makeTheme(area, pageMode), [area, pageMode])
   const toggle = () => { const n = mode === 'dark' ? 'light' : 'dark'; setSaved(n); try { localStorage.setItem(MODE_KEY, n) } catch { /* ignore */ } }
   return (
     <ThemeProvider theme={theme}>

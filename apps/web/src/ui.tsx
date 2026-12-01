@@ -13,6 +13,7 @@ import HomeOutlinedIcon from '@mui/icons-material/HomeOutlined'
 import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined'
 import { errMsg, get } from './api'
 import { homeOf, useAuth } from './auth'
+import { WEEK, WEEK_KO } from './labels'
 import { lb, tone, tokens } from './labels-tokens'
 
 export { lb, tone }
@@ -185,7 +186,8 @@ export function PhoneFrame({ children }: { children: ReactNode }) {
   const nav = useNavigate()
   const [blocked, setBlocked] = useState(false)
   const short = useMediaQuery('(max-height:920px)')
-  if (!wide || standalone) return <Box sx={{ minHeight: '100dvh' }}>{children}</Box>
+  // 높이를 화면에 고정해야 본문만 스크롤되고 하단 메뉴가 항상 보인다
+  if (!wide || standalone) return <Box sx={{ height: '100dvh' }}>{children}</Box>
   const openPopup = () => {
     const w = window.open('/m?standalone=1', 'myvdream_mobile', 'width=390,height=844,resizable=yes')
     setBlocked(!w)
@@ -193,17 +195,19 @@ export function PhoneFrame({ children }: { children: ReactNode }) {
   return (
     <Box sx={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, p: 2, flexWrap: 'wrap',
       background: `linear-gradient(135deg, ${tokens.mint.gradientStart} 0%, ${tokens.mint[500]} 45%, ${tokens.mint[700]} 100%)` }}>
-      <Stack spacing={1.5} sx={{ color: '#FFFFFF', maxWidth: 260 }}>
+      {/* 민트 위 흰 글자는 대비가 부족해 금지(기술스펙 6.2.1). 안내문은 남색 카드 위에 둔다 */}
+      <Stack spacing={1.5} sx={{ color: '#FFFFFF', maxWidth: 260, bgcolor: tokens.navy[950], borderRadius: 3, p: 2 }}>
         <Typography sx={{ fontWeight: 800, fontSize: 22 }}>my-vdream<br />근로자 화면</Typography>
-        <Typography sx={{ color: '#FFFFFF', opacity: 0.95 }}>실제 휴대폰에서는 화면 전체로 보입니다. 데스크톱에서는 휴대폰 크기(390×844)로 보여 드립니다.</Typography>
-        <Box sx={{ bgcolor: tokens.navy[950], borderRadius: 2, p: 1 }}><RoleSwitcher compact /></Box>
-        <Button variant="contained" startIcon={<OpenInNewIcon />} onClick={openPopup} sx={{ bgcolor: tokens.navy[950], color: '#FFFFFF' }}>새 창으로 열기</Button>
+        <Typography sx={{ color: '#FFFFFF' }}>실제 휴대폰에서는 화면 전체로 보입니다. 데스크톱에서는 휴대폰 크기(390×844)로 보여 드립니다.</Typography>
+        <RoleSwitcher compact />
+        <Button variant="contained" startIcon={<OpenInNewIcon />} onClick={openPopup} sx={{ bgcolor: tokens.violet[500], color: '#FFFFFF' }}>새 창으로 열기</Button>
         {blocked && <Alert severity="info">팝업이 차단되었습니다. 현재 화면에서 그대로 보셔도 됩니다.</Alert>}
         <Button variant="outlined" startIcon={<HomeOutlinedIcon />} onClick={() => nav('/')} sx={{ color: '#FFFFFF', borderColor: '#FFFFFF' }}>처음 화면으로</Button>
       </Stack>
       <Box sx={{ width: 390 + 24, height: 844 + 24, p: '12px', borderRadius: '48px', bgcolor: tokens.navy[950], boxShadow: '0 30px 80px rgba(12,9,24,.45)',
         transform: short ? 'scale(0.8)' : undefined, transformOrigin: 'center', flexShrink: 0 }}>
-        <Box sx={{ width: 390, height: 844, borderRadius: '38px', overflow: 'hidden', position: 'relative', bgcolor: 'background.default', containerType: 'inline-size' }}>
+        <Box sx={{ width: 390, height: 844, borderRadius: '38px', overflow: 'hidden', position: 'relative', bgcolor: 'background.default', containerType: 'inline-size',
+          transform: 'translateZ(0)' /* 대화상자 배경(position: fixed)이 화면 모서리 안에서 잘리도록 기준 상자로 만든다 */ }}>
           {children}
         </Box>
       </Box>
@@ -218,6 +222,27 @@ export function PhoneFrame({ children }: { children: ReactNode }) {
           </Typography>
         </CardContent>
       </Card>
+    </Box>
+  )
+}
+
+/** 근무 요일 선택. 값은 'MON,TUE,...' 형식으로 주고받는다 */
+export function WorkDaysField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const selected = value ? value.split(',') : []
+  const toggle = (day: string) => {
+    const next = selected.includes(day) ? selected.filter((d) => d !== day) : [...selected, day]
+    onChange(WEEK.filter((d) => next.includes(d)).join(','))
+  }
+  return (
+    <Box role="group" aria-label="근무 요일">
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 0.5 }}>근무 요일</Typography>
+      <Stack direction="row" gap={0.5}>
+        {WEEK.map((d) => (
+          <Button key={d} size="small" variant={selected.includes(d) ? 'contained' : 'outlined'} aria-pressed={selected.includes(d)} onClick={() => toggle(d)} sx={{ minWidth: 40, px: 0 }}>
+            {WEEK_KO[d]}
+          </Button>
+        ))}
+      </Stack>
     </Box>
   )
 }

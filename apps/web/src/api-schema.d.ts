@@ -5370,6 +5370,8 @@ export interface operations {
         parameters: {
             query?: {
                 role?: components["schemas"]["UserRole"] | null;
+                company_id?: number | null;
+                status?: components["schemas"]["UserStatus"] | null;
                 q?: string | null;
             };
             header?: {
@@ -5511,6 +5513,7 @@ export interface operations {
         parameters: {
             query: {
                 month: string;
+                employment_id?: number | null;
             };
             header?: {
                 authorization?: string | null;

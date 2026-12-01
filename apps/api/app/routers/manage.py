@@ -15,6 +15,7 @@ from ..domain import (
     UTC,
     allowed_recipient_ids,
     can_send,
+    current_employment,
     employment_status,
     hourly_wage,
     is_open_employment,
@@ -38,6 +39,7 @@ from ..enums import (
 from ..enums import MessageAudience as MA
 from ..enums import RecognitionResult as RR
 from ..enums import WorkLogStatus as WS
+from ..labels import ko
 from ..schemas import In
 from .work import month_days, month_range, xlsx_response
 
@@ -56,6 +58,11 @@ class CnslIn(In):
 
 def _utc(dt: datetime) -> datetime:
     return (dt if dt.tzinfo else dt.replace(tzinfo=KST)).astimezone(UTC).replace(tzinfo=None)
+
+
+def check_score(score: int) -> None:
+    if not 1 <= score <= 5:
+        raise AppError("INVALID_SCORE", "상태 점수는 1~5입니다.")
 
 
 def cnsl_out(db: Session, r: M.CounselingReport) -> dict:
@@ -80,9 +87,10 @@ def list_cnsl(worker_id: int | None = None, company_id: int | None = None, frm: 
 
 @router.post("/counseling")
 def create_cnsl(body: CnslIn, user: CurrentUser = Depends(require(VM)), db: Session = Depends(get_db)):
-    if not 1 <= body.condition_score <= 5:
-        raise AppError("INVALID_SCORE", "상태 점수는 1~5입니다.")
-    from ..domain import current_employment
+    check_score(body.condition_score)
+    worker = db.get(M.User, body.worker_id)
+    if not worker or worker.role != WK:
+        raise not_found("근로자")
     e = current_employment(db, body.worker_id)
     r = M.CounselingReport(**body.model_dump(exclude={"counseled_at"}), counseled_at=_utc(body.counseled_at), author_id=user.id,
                            employment_id=e.id if e else None, company_id=e.company_id if e else None)
@@ -96,6 +104,7 @@ def update_cnsl(rid: int, body: CnslIn, user: CurrentUser = Depends(require(VM))
     r = db.get(M.CounselingReport, rid)
     if not r or r.deleted_at:
         raise not_found("상담보고서")
+    check_score(body.condition_score)
     for k, v in body.model_dump(exclude={"counseled_at", "worker_id"}).items():
         setattr(r, k, v)
     r.counseled_at, r.updated_by = _utc(body.counseled_at), user.id
@@ -106,7 +115,7 @@ def update_cnsl(rid: int, body: CnslIn, user: CurrentUser = Depends(require(VM))
 @router.delete("/counseling/{rid}")
 def delete_cnsl(rid: int, user: CurrentUser = Depends(require(VM)), db: Session = Depends(get_db)):
     r = db.get(M.CounselingReport, rid)
-    if not r:
+    if not r or r.deleted_at:
         raise not_found("상담보고서")
     r.deleted_at = utcnow()
     db.commit()
@@ -183,12 +192,24 @@ def send(body: MsgIn, user: CurrentUser = Depends(get_current_user), db: Session
         raise AppError("NO_RECIPIENT", "받는 사람을 선택해 주세요.")
     if any(not can_send(allowed, rid) for rid in ids):  # MESG-003
         raise AppError("MESSAGE_RECIPIENT_NOT_ALLOWED", "쪽지를 보낼 수 없는 사용자가 포함되어 있습니다.", 403)
+    active = db.query(M.User).filter(M.User.id.in_(ids), M.User.status == UserStatus.ACTIVE, M.User.deleted_at.is_(None)).count()
+    if active != len(ids):
+        raise AppError("INVALID_RECIPIENT", "없거나 비활성화된 사용자가 포함되어 있습니다.")
+    if body.parent_message_id is not None and not readable_message(db, body.parent_message_id, user.id):
+        raise not_found("원래 쪽지")  # 내가 보냈거나 받은 쪽지에만 답장할 수 있다
     m = M.Message(sender_id=user.id, title=body.title.strip(), body=body.body, audience=body.audience,
                   audience_company_id=body.audience_company_id, parent_message_id=body.parent_message_id, recipient_count=len(ids))
     m.recipients = [M.MessageRecipient(recipient_id=rid) for rid in ids]
     db.add(m)
     db.commit()
     return ok({"id": m.id, "recipientCount": len(ids)})
+
+
+def readable_message(db: Session, mid: int, user_id: int) -> M.Message | None:
+    m = db.get(M.Message, mid)
+    if m and (m.sender_id == user_id or any(r.recipient_id == user_id for r in m.recipients)):
+        return m
+    return None
 
 
 def msg_row(m: M.Message, read: datetime | None = None) -> dict:
@@ -223,7 +244,7 @@ def message(mid: int, user: CurrentUser = Depends(get_current_user), db: Session
         db.commit()
     me = db.get(M.User, user.id)
     can_reply = bool(mine) and can_send(allowed_recipient_ids(db, me, today_kst()), m.sender_id)
-    parent = db.get(M.Message, m.parent_message_id) if m.parent_message_id else None
+    parent = readable_message(db, m.parent_message_id, user.id) if m.parent_message_id else None
     out = msg_row(m, mine.read_at if mine else None) | {"body": m.body, "canReply": can_reply, "isSender": m.sender_id == user.id,
                                                         "parent": {"title": parent.title, "body": parent.body[:200]} if parent else None}
     if m.sender_id == user.id:
@@ -252,9 +273,14 @@ DISCLAIMER = ("이 문서는 my-vdream의 근태·업무일지 기록으로 생�
               "유급 근로일수와 임금은 급여대장으로 확인해야 합니다.")
 
 
+MAX_REPORT_MONTHS = 12
+
+
 def months_between(frm: str, to: str) -> list[str]:
-    y, m = map(int, frm.split("-"))
-    ty, tm = map(int, to.split("-"))
+    """frm~to의 월 목록. 형식이 틀리면 INVALID_MONTH, 12개월을 넘으면 PERIOD_TOO_LONG."""
+    (y, m), (ty, tm) = ((d.year, d.month) for d in (month_range(frm)[0], month_range(to)[0]))
+    if (ty - y) * 12 + (tm - m) + 1 > MAX_REPORT_MONTHS:
+        raise AppError("PERIOD_TOO_LONG", f"최대 {MAX_REPORT_MONTHS}개월까지 조회할 수 있습니다.")
     out = []
     while (y, m) <= (ty, tm):
         out.append(f"{y:04d}-{m:02d}")
@@ -263,14 +289,9 @@ def months_between(frm: str, to: str) -> list[str]:
 
 
 def validate_period(frm: str, to: str) -> list[str]:
-    try:
-        months = months_between(frm, to)
-    except ValueError:
-        raise AppError("INVALID_PERIOD", "기간 형식은 YYYY-MM입니다.") from None
+    months = months_between(frm, to)
     if not months:
         raise AppError("INVALID_PERIOD", "시작 월이 종료 월보다 늦습니다.")
-    if len(months) > 12:
-        raise AppError("PERIOD_TOO_LONG", "최대 12개월까지 조회할 수 있습니다.")
     if to > today_kst().strftime("%Y-%m"):
         raise AppError("FUTURE_PERIOD", "종료 월은 이번 달까지입니다.")
     return months
@@ -365,11 +386,10 @@ def worker_month(db: Session, e: M.Employment, month: str, today: date) -> dict 
     }
 
 
-def build_report(db: Session, company_id: int, months: list[str]) -> dict:
+def build_report(db: Session, company_id: int, months: list[str], requester_name: str) -> dict:
     today = today_kst()
     c = db.get(M.Company, company_id)
     emps = db.query(M.Employment).filter_by(company_id=company_id).order_by(M.Employment.start_date).all()
-    cm = db.query(M.User).filter_by(company_id=company_id, role=CM).first()
     out_months = []
     for mo in months:
         rows = [r for e in emps if (r := worker_month(db, e, mo, today))]
@@ -385,19 +405,19 @@ def build_report(db: Session, company_id: int, months: list[str]) -> dict:
             "totalWorkMinutes": sum(r["attendance"]["workMinutes"] for r in rows)}})
     return {"company": {"name": c.name, "businessRegistrationNo": c.business_registration_no, "employmentInsuranceNo": c.employment_insurance_no,
                         "representativeName": c.representative_name, "industry": c.industry, "address": c.address,
-                        "companyManager": cm.name if cm else None, "vdreamManager": c.manager.name if c.manager else None},
+                        "companyManager": requester_name, "vdreamManager": c.manager.name if c.manager else None},
             "from": months[0], "to": months[-1], "generatedAt": datetime.now(KST).strftime("%Y-%m-%d %H:%M"), "disclaimer": DISCLAIMER,
             "months": out_months}
 
 
 @router.get("/reports/employment")
 def employment_report(frm: str = Query(alias="from"), to: str = Query(), user: CurrentUser = Depends(require(CM)), db: Session = Depends(get_db)):
-    return ok(build_report(db, user.company_id, validate_period(frm, to)))
+    return ok(build_report(db, user.company_id, validate_period(frm, to), user.name))
 
 
 @router.get("/reports/employment/warnings")
 def report_warnings(frm: str = Query(alias="from"), to: str = Query(), user: CurrentUser = Depends(require(CM)), db: Session = Depends(get_db)):
-    rep = build_report(db, user.company_id, validate_period(frm, to))
+    rep = build_report(db, user.company_id, validate_period(frm, to), user.name)
     items = []
     for mo in rep["months"]:
         for w in mo["workers"]:
@@ -422,7 +442,7 @@ LABEL = {"DOUBLE": "인정(2배수)", "SINGLE": "인정(1배수)", "EXCLUDED": "
 def employment_xlsx(frm: str = Query(alias="from"), to: str = Query(), user: CurrentUser = Depends(require(CM)), db: Session = Depends(get_db)):
     from openpyxl import Workbook
     from openpyxl.styles import Font
-    rep = build_report(db, user.company_id, validate_period(frm, to))
+    rep = build_report(db, user.company_id, validate_period(frm, to), user.name)
     co = rep["company"]
     wb = Workbook()
     s1 = wb.active
@@ -448,14 +468,14 @@ def employment_xlsx(frm: str = Query(alias="from"), to: str = Query(), user: Cur
     for mo in rep["months"]:
         for w in mo["workers"]:
             pp, cc, a, wk = w["person"], w["conditions"] or {}, w["attendance"], w["work"]
-            s2.append([mo["month"], pp["name"], pp["birthDate"], pp["disabilityType"], LABEL.get(pp["disabilityDegree"], ""), pp["startDate"], pp["endDate"],
-                       cc.get("workType"), cc.get("weeklyHours"), cc.get("monthlyHours"), cc.get("salaryType"), cc.get("salaryAmount"), cc.get("hourlyWage"),
+            s2.append([mo["month"], pp["name"], pp["birthDate"], ko(pp["disabilityType"]), LABEL.get(pp["disabilityDegree"], ""), pp["startDate"], pp["endDate"],
+                       ko(cc.get("workType")), cc.get("weeklyHours"), cc.get("monthlyHours"), ko(cc.get("salaryType")), cc.get("salaryAmount"), cc.get("hourlyWage"),
                        cc.get("wageCheck"), a["workdays"], a["attended"], a["attendanceRate"], a["late"], a["earlyLeave"], a["absent"], a["leaveDays"],
                        a["paidDays"], round(a["workMinutes"] / 60, 1), wk["submittedDays"], wk["submitRate"], wk["confirmedDays"], wk["returnedCount"],
                        round(wk["loggedMinutes"] / 60, 1), wk["completedTasks"], wk["fileCount"], LABEL[w["recognition"]["result"]], w["recognition"]["reason"]])
             for d in w["daily"]:
-                s3.append([mo["month"], pp["name"], d["date"], d["weekday"], "Y" if d["isWorkday"] else "", d["status"] or "", d["checkIn"] or "",
-                           d["checkOut"] or "", d["workMinutes"] or "", d["leaveType"] or "", d["workLogStatus"] or "", ", ".join(d["workLogItems"]),
+                s3.append([mo["month"], pp["name"], d["date"], d["weekday"], "Y" if d["isWorkday"] else "", ko(d["status"]), d["checkIn"] or "",
+                           d["checkOut"] or "", d["workMinutes"] or "", ko(d["leaveType"]), ko(d["workLogStatus"]), ", ".join(d["workLogItems"]),
                            d["workLogMinutes"] or ""])
     for ws in (s2, s3):
         ws.freeze_panes = "C2"
@@ -493,7 +513,7 @@ def dashboard(all_companies: bool = False, user: CurrentUser = Depends(require(C
     if user.role == CM:
         first = today.replace(day=1)
         prev = (first - timedelta(days=1)).strftime("%Y-%m")
-        rep = build_report(db, user.company_id, [prev])["months"][0]
+        rep = build_report(db, user.company_id, [prev], user.name)["months"][0]
         warns = sum(len(w["warnings"]["missingCheckOut"]) + len(w["warnings"]["noWorkLog"]) + len(w["warnings"]["unconfirmedWorkLog"])
                     + int(w["warnings"]["noDisability"]) + int(w["warnings"]["noContract"]) for w in rep["workers"])
         data["lastMonthReport"] = {"month": prev, "recognizedCount": rep["summary"]["recognizedCount"], "workers": rep["summary"]["workers"], "warnings": warns}
