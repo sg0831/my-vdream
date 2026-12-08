@@ -544,7 +544,7 @@ openpyxl `write_only=True`. 근태(일별 + 월 집계 시트), 업무일지(항
 | 개발 서버 | `docker compose up --build` | mysql · api(uvicorn `--reload`) · web(Vite 개발 서버). `apps/api/app`, `apps/web/src`를 바인드 마운트해 저장하면 바로 반영. 웹 http://localhost:5173, API http://localhost:8000 |
 | 운영 구성 실행 | `docker compose -f compose.prod.yaml up -d --build` | 9.2의 운영 구성에 `deploy/docker-compose.local.yml`·`deploy/local.env`를 얹어 운영 이미지를 로컬 빌드로 띄운다. http://localhost:8088 |
 | 유닛 테스트 | `docker compose run --rm --build api-test`, `docker compose run --rm --build web-test` | 각각 ruff + pytest(SQLite), tsc + vitest. 한 번에: `docker compose up --build --abort-on-container-failure api-test web-test` |
-| 통합 테스트 | `docker compose run --rm --build integration-test` | 일회용 MySQL(`test-mysql`, tmpfs) · S3 호환 서버(`test-s3`, moto) · 운영 이미지 API(`test-api`)를 띄운 뒤 `alembic upgrade head` → `alembic check` → pytest 전체(MySQL, `test-api`에 HTTP 요청 포함) → S3 테스트 |
+| 통합 테스트 | `docker compose run --rm --build integration-test` | 일회용 MySQL(`test-mysql`, tmpfs) · S3 호환 서버(`test-s3`, moto) · 운영 이미지 API(`test-api`)를 띄운 뒤 `alembic upgrade head` → `alembic check` → pytest 전체(MySQL, `test-api`에 HTTP 요청 포함) → S3 테스트(올리기·내려받기·삭제). 실제 AWS S3 확인은 수동으로 `compose.s3.yaml`의 `s3-check` (README) |
 | 정리 | `docker compose --profile test down` | 개발 서버와 테스트 컨테이너를 내린다. 개발 DB 볼륨은 유지 (`-v`를 붙이면 삭제) |
 
 - 테스트 서비스는 `test` profile이라 `docker compose up`(개발 서버)에는 포함되지 않는다. 테스트 명령은 실패하면 종료 코드가 0이 아니다.
@@ -629,9 +629,9 @@ Caddyfile:
 | 항목 | 선택 | 이유 |
 |---|---|---|
 | 컴퓨트 | EC2 t3.small (2 vCPU, 2GB), Ubuntu 24.04, 20GB gp3 | Compose 4개 컨테이너에 충분. 월 약 2~3만원 |
-| 네트워크 | 탄력적 IP, 보안 그룹 80·443 전체 허용, 22는 내 IP만 | |
+| 네트워크 | 탄력적 IP, 보안 그룹 80·443·22 전체 허용. 22는 SSH 키 인증만(Ubuntu AMI 기본값: 비밀번호 로그인 꺼짐) | 배포 워크플로가 GitHub 러너에서 SSH로 접속하는데 러너 IP가 매번 바뀌어 IP로 제한할 수 없다. 호스트 키 지문 고정(`EC2_HOST_FINGERPRINT`)으로 중간자 공격을 막는다 |
 | 도메인 | 저가 도메인 1개 구입 (가비아, Namecheap 등) 후 A 레코드를 탄력적 IP로. Route 53 호스팅 영역은 선택 | IP 주소 링크는 인상이 나쁘고 HTTPS 발급에 도메인이 필요 |
-| 파일 | S3 버킷 1개(비공개). EC2에 IAM 역할 부여(해당 버킷 `GetObject`, `PutObject`) | 키 파일을 서버에 두지 않음 |
+| 파일 | S3 버킷 1개(비공개). EC2에 IAM 역할 부여(해당 버킷 `PutObject`, `GetObject`, `DeleteObject`. 사진 교체·첨부 삭제 때 이전 객체를 지운다) | 키 파일을 서버에 두지 않음 |
 | DB | EC2 안 MySQL 컨테이너 + 볼륨 | RDS는 비용과 세팅 시간 대비 이점 없음. 데모 데이터는 매일 초기화되므로 백업 불필요 |
 | 로그 | `docker compose logs`, json-file 드라이버 용량 제한 | |
 

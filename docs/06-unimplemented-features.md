@@ -25,7 +25,7 @@
 | 백엔드 테스트 (SQLite) | `pytest` 37개 (검수 회귀 테스트 21개 포함) | 통과 |
 | 백엔드 테스트 (MySQL 8.4) | Docker `mysql:8.4` 컨테이너에 Alembic 마이그레이션 적용 후 같은 16개 | 통과. 새 DB와 기존 스키마 모두 |
 | 스키마 일치 | `alembic check` (모델 ↔ 마이그레이션) | 차이 없음 |
-| S3 저장 경로 | S3 호환 서버(moto)로 업무일지 산출물·증명사진 업로드, 사전 서명 URL 다운로드 (`tests/test_s3_integration.py`) | 통과 |
+| S3 저장 경로 | S3 호환 서버(moto)로 업무일지 산출물·증명사진 업로드, 사전 서명 URL 다운로드, 첨부 삭제·사진 교체 시 객체 삭제 (`tests/test_s3_integration.py`) | 통과 |
 | 프론트엔드 | `tsc --noEmit`, Vitest 6개(라벨·영역별 라벨·KST 시각·상태 칩·휴대폰 프레임), `vite build` | 통과 |
 | Docker 이미지 | `apps/api/Dockerfile`, `apps/web/Dockerfile` 빌드 | 성공 |
 | 운영 구성 통째로 실행 | `deploy/docker-compose.yml` + `docker-compose.local.yml`로 Caddy·API·웹·MySQL 기동 | 헬스체크, SPA 딥링크, 리포트·엑셀, Alembic 버전, 데모 초기화 2회, 비root 컨테이너 파일 업로드·다운로드, 로그인 속도 제한(20회/분 후 429) 모두 정상 |
@@ -76,6 +76,7 @@
 | 항목 | 상태 | 이유와 방법 |
 |---|---|---|
 | AWS 배포 | 미실행 | EC2·도메인·S3·IAM은 사용자 AWS 계정 작업. 같은 Compose 구성을 로컬에서 끝까지 검증했으므로 README 배포 절차대로 진행하면 된다 |
+| 실제 AWS S3 | 완료 (2026-12-09) | 비공개 버킷(`ap-northeast-2`)과 Put·Get·DeleteObject만 허용한 IAM 사용자 키로 `compose.s3.yaml`의 `s3-check` 1 passed (올리기 → 사전 서명 URL 내려받기 → 첨부 삭제 · 사진 교체 시 이전 객체 삭제). 이때 사전 서명 URL이 전역 주소(us-east-1)로 만들어져 400이 나던 것을 리전 주소(`s3.{리전}.amazonaws.com`)로 고쳤다. 끝난 뒤 버킷은 비어 있음. 운영 EC2 IAM 역할 연결은 "AWS 배포"에서 |
 | GitHub 저장소·브랜치 보호·Actions 실행 | 미실행 | 사용자 GitHub 계정 작업. 워크플로 YAML 문법은 검증함 |
 | 스크린리더 실제 점검 (VoiceOver·NVDA) | 미실행 | 사람이 직접 들어 봐야 하는 수동 점검. Lighthouse 자동 검사는 모두 100점 |
 | mypy | 경고 65건 | 대부분 `contract`처럼 NULL 가능 관계의 접근에 대한 타입 좁히기 경고. 테스트에서 드러난 실행 오류는 없음. CI 게이트에서는 제외 |

@@ -128,8 +128,23 @@ docker compose run --rm --build integration-test
 ```
 
 - 일회용 MySQL 8.4(`test-mysql`), S3 호환 서버(`test-s3`, moto), **운영 이미지로 띄운 API**(`test-api`)를 먼저 올린 뒤 그 위에서 돌립니다.
-- 순서: `alembic upgrade head` → `alembic check`(모델과 마이그레이션 일치) → `pytest` 전체를 MySQL에서(39 passed. 이 중 2개는 `test-api`에 HTTP로 요청) → S3 업로드·다운로드 테스트(1 passed)
+- 순서: `alembic upgrade head` → `alembic check`(모델과 마이그레이션 일치) → `pytest` 전체를 MySQL에서(39 passed. 이 중 2개는 `test-api`에 HTTP로 요청) → S3 업로드·다운로드·삭제 테스트(1 passed)
 - 개발 DB와는 별개의 컨테이너(tmpfs)라 개발 데이터를 건드리지 않습니다.
+
+### 실제 AWS S3 확인 (수동, 선택)
+
+CI의 S3 테스트는 S3 호환 서버(moto)에서 돕니다. 실제 버킷과 IAM 권한까지 확인하려면 `compose.s3.yaml`을 덧붙여 씁니다. CI에서는 돌지 않습니다.
+
+1. S3 버킷(비공개, `ap-northeast-2`)과, 그 버킷에 `s3:PutObject`·`s3:GetObject`·`s3:DeleteObject`만 허용한 IAM 사용자·액세스 키를 만든다 (`s3:ListBucket`은 주지 않는다. 테스트는 삭제 확인 때 받는 403을 '객체 없음'으로 본다)
+2. `s3.local.env.example`을 `s3.local.env`로 복사해 버킷 이름과 키를 채운다 (`.gitignore`에 있어 커밋되지 않는다)
+3. 자동 확인: 올리기 → 임시 링크 내려받기 → 첨부 삭제·사진 교체 시 이전 객체 삭제까지 확인하고, 올린 객체는 지웁니다
+
+```bash
+docker compose -f compose.yaml -f compose.s3.yaml run --rm --build s3-check
+```
+
+4. 화면 확인(선택): `docker compose -f compose.yaml -f compose.s3.yaml up --build` → http://localhost:5173. 개발 DB와 분리된 DB로 뜨므로 데모 데이터와 샘플 PDF가 새로 만들어져 S3에 올라갑니다. 끝나면 `docker compose -f compose.yaml -f compose.s3.yaml down` (개발 DB 볼륨까지 지우는 `-v`는 쓰지 않습니다)
+5. 확인이 끝나면 IAM 콘솔에서 액세스 키를 비활성화·삭제합니다. 운영 EC2는 키 대신 같은 정책의 IAM 역할을 씁니다
 
 ### 정리
 
@@ -156,7 +171,7 @@ docker compose --profile test down
 
 ## 배포 (AWS)
 
-1. EC2(t3.small, Ubuntu 24.04) 생성, 탄력적 IP, 보안 그룹 80·443, S3 접근 IAM 역할
+1. EC2(t3.small, Ubuntu 24.04) 생성, 탄력적 IP, 보안 그룹 80·443·22(22는 GitHub Actions 러너가 SSH로 배포하므로 전체 허용. 접속은 SSH 키로만), S3 접근 IAM 역할(해당 버킷 `PutObject`·`GetObject`·`DeleteObject`)
 2. 도메인 A 레코드를 탄력적 IP로
 3. `bash deploy/ec2-bootstrap.sh <저장소 URL>` 후 `.env` 작성
 4. GitHub Environment `production`에 `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`, `EC2_HOST_FINGERPRINT`(부트스트랩이 출력하는 `SHA256:…` 호스트 키 지문), `DOMAIN` 등록. Environment에 필수 검토자(required reviewers)를 두면 배포 전 승인 단계도 생긴다

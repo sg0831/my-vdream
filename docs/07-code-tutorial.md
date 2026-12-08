@@ -215,6 +215,7 @@ DB나 HTTP에 거의 의존하지 않는 순수 함수라서 `tests/test_domain.
 요청 본문 클래스(`LeaveIn`, `TaskIn` …)는 따로 모아 두지 않고 **쓰는 엔드포인트 바로 위**에 있다.
 
 #### `storage.py`
+- `s3()`: boto3 클라이언트. 실제 AWS면 리전 주소(`https://s3.{리전}.amazonaws.com`)를 직접 지정한다. 지정하지 않으면 사전 서명 URL이 전역 주소로 만들어져 us-east-1로 가고, 서울 리전 버킷에서는 400이 난다. S3 호환 서버(`S3_ENDPOINT`, moto)면 그 주소에 경로 방식으로 붙는다.
 - `ALLOWED`: 용도별 허용 확장자·MIME·크기.
 - `save_upload()`: 확장자와 MIME 검사 → 크기 제한까지만 읽기 → `store_file()`.
 - `store_file()`: S3 또는 로컬 폴더에 쓰고 `File` 행 생성.
@@ -318,7 +319,7 @@ DB나 HTTP에 거의 의존하지 않는 순수 함수라서 `tests/test_domain.
 | `test_api.py` | 역할별 로그인, 쪽지 대상 제한, 리포트, 하루 업무 흐름, 채용 흐름 |
 | `test_more.py` | 사진 업로드, 비활성 기업 로그인 차단, 필터 |
 | `test_regressions.py` | 검수에서 찾은 버그마다 1개씩. **무엇이 문제였는지 보려면 이 파일이 가장 빠르다** |
-| `test_s3_integration.py` | S3 호환 서버가 있을 때만 실행 (`S3_TEST_ENDPOINT`) |
+| `test_s3_integration.py` | S3 호환 서버(`S3_TEST_ENDPOINT`, CI) 또는 실제 버킷(`S3_TEST_BUCKET`, `compose.s3.yaml`의 `s3-check`)이 있을 때만 실행. 올리기·내려받기·삭제 확인. 실제 AWS 키에는 `s3:ListBucket`이 없어 없는 객체도 403으로 오므로, 실제 버킷에서는 403을 '객체 없음'으로 본다 |
 | `test_live_api.py` | 실행 중인 API 서버에 HTTP로 요청. 주소가 있을 때만 실행 (`LIVE_API_URL`) |
 
 Docker만으로 돌린다. 실패하면 종료 코드가 0이 아니다.

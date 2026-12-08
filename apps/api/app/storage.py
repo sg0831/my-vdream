@@ -15,8 +15,12 @@ from .enums import FilePurpose
 def s3():
     import boto3
     from botocore.config import Config
-    return boto3.client("s3", region_name=settings.s3_region, endpoint_url=settings.s3_endpoint or None,
-                        config=Config(signature_version="s3v4", s3={"addressing_style": "path" if settings.s3_endpoint else "auto"}))
+    if settings.s3_endpoint:  # S3 호환 서버(moto 등)
+        endpoint, style = settings.s3_endpoint, "path"
+    else:  # 실제 AWS: 리전 주소를 써야 사전 서명 URL이 전역 주소(us-east-1)로 가지 않는다
+        endpoint, style = f"https://s3.{settings.s3_region}.amazonaws.com", "virtual"
+    return boto3.client("s3", region_name=settings.s3_region, endpoint_url=endpoint,
+                        config=Config(signature_version="s3v4", s3={"addressing_style": style}))
 
 # 확장자 → 허용 MIME (기술스펙 4.8: MIME·확장자·크기 검사)
 IMAGE_TYPES = {"jpg": {"image/jpeg"}, "jpeg": {"image/jpeg"}, "png": {"image/png"}}
