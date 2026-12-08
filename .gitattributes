@@ -1,0 +1,11 @@
+# 소스는 Docker(리눅스) 컨테이너에 그대로 연결되므로 OS와 관계없이 LF로 받는다.
+# 윈도우에서 CRLF로 바뀌면 셸 스크립트와 git 훅이 실행되지 않는다.
+* text=auto eol=lf
+
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.woff binary
+*.woff2 binary
