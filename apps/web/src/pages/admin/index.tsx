@@ -1,16 +1,17 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link as RLink, Outlet, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
-  Alert, AppBar, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Drawer, FormControlLabel, List, ListItemButton,
-  ListItemText, MenuItem, Stack, Tab, Tabs, TextField, Toolbar, Typography,
+  Alert, AppBar, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Drawer, FormControlLabel, IconButton, List, ListItemButton,
+  ListItemText, MenuItem, Stack, Tab, Tabs, TextField, Toolbar, Typography, useMediaQuery, useTheme,
 } from '@mui/material'
+import MenuIcon from '@mui/icons-material/Menu'
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api, del, download, openFile, post, put } from '../../api'
 import { useAuth } from '../../auth'
 import { daysKo, hm, kst, kstTime, L, lb, lbIn, monthsAgo, ym, ymd } from '../../labels'
 import { tokens } from '../../theme'
 import { MessageCompose, MessageDetail, MessagesPage, NoticesPage, NotificationsPage } from '../../shared'
-import { BackLink, ConfirmDialog, DataTable, Empty, Loading, PageTitle, PromptDialog, Section, Stat, Status, StatusChip, ThemeToggle, UnreadBadges, RoleSwitcher, WorkDaysField, useAct, useQ } from '../../ui'
+import { BackLink, ConfirmDialog, DataTable, Empty, INHERIT_HOVER, Loading, PageExtra, PageTitle, PromptDialog, Section, Stat, StatGrid, Status, StatusChip, ThemeToggle, UnreadBadges, RoleSwitcher, WorkDaysField, useAct, useQ } from '../../ui'
 import { MyInfo, ResumeEditor } from '../mobile'
 
 type Menu = [string, string][]
@@ -26,27 +27,40 @@ export function AdminLayout({ base, menu, onToggleTheme }: { base: string; menu:
   const W = 220
   // 'me'가 'messages'에도 걸리지 않도록 경로 조각 단위로 비교한다
   const active = (p: string) => (p === '' ? loc.pathname === base : loc.pathname === `${base}/${p}` || loc.pathname.startsWith(`${base}/${p}/`))
+  const theme = useTheme()
+  // 태블릿 폭(md) 미만에서는 메뉴를 고정하지 않고 햄버거 버튼으로 여닫는다
+  const wide = useMediaQuery(theme.breakpoints.up('md'))
+  const roomy = useMediaQuery(theme.breakpoints.up('sm'))
+  const [menuOpen, setMenuOpen] = useState(false)
   return (
     <Box sx={{ display: 'flex', minHeight: '100vh' }}>
-      <AppBar position="fixed" sx={{ zIndex: 1201, bgcolor: tokens.navy[950] }} elevation={0}>
+      <AppBar position="fixed" sx={{ zIndex: (t) => t.zIndex.drawer + 1, bgcolor: tokens.navy[950] }} elevation={0}>
         <Toolbar>
-          <Typography component={RLink} to="/" sx={{ fontWeight: 800, color: tokens.mint[500], textDecoration: 'none', mr: 2 }}>my-vdream</Typography>
-          <Typography sx={{ flex: 1, color: '#FFFFFF' }}>{lb(me?.role)} · {me?.name}{me?.companyName ? ` · ${me.companyName}` : ''}</Typography>
-          <Box sx={{ color: '#FFFFFF', display: 'flex', alignItems: 'center' }}><RoleSwitcher /><ThemeToggle onToggle={onToggleTheme} /><UnreadBadges base={base} /></Box>
+          {!wide && <IconButton edge="start" color="inherit" aria-label="메뉴 열기" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)} sx={{ mr: 1, ...INHERIT_HOVER }}><MenuIcon /></IconButton>}
+          <Typography component={RLink} to="/" sx={{ fontWeight: 800, color: tokens.mint[500], textDecoration: 'none', mr: 2, flexShrink: 0 }}>my-vdream</Typography>
+          <Typography noWrap sx={{ flex: 1, minWidth: 0, color: '#FFFFFF', visibility: roomy ? 'visible' : 'hidden' }}>{lb(me?.role)} · {me?.name}{me?.companyName ? ` · ${me.companyName}` : ''}</Typography>
+          <Box sx={{ color: '#FFFFFF', display: 'flex', alignItems: 'center', flexShrink: 0 }}><RoleSwitcher iconOnly={!roomy} /><ThemeToggle onToggle={onToggleTheme} /><UnreadBadges base={base} /></Box>
         </Toolbar>
       </AppBar>
-      <Drawer variant="permanent" sx={{ width: W, '& .MuiDrawer-paper': { width: W, boxSizing: 'border-box' } }}>
+      <Drawer variant={wide ? 'permanent' : 'temporary'} open={wide || menuOpen} onClose={() => setMenuOpen(false)} ModalProps={{ keepMounted: true }}
+        sx={{ width: wide ? W : undefined, flexShrink: 0, '& .MuiDrawer-paper': { width: W, boxSizing: 'border-box' } }}>
         <Toolbar />
         <List component="nav" aria-label="관리 메뉴">
           {menu.map(([p, l]) => (
             <ListItemButton key={p} component={RLink} to={p ? `${base}/${p}` : base} selected={active(p)} aria-current={active(p) ? 'page' : undefined}
-              sx={{ '&.Mui-selected': { bgcolor: 'primary.main', color: 'primary.contrastText', '&:hover': { bgcolor: 'primary.dark' } } }}>
+              onClick={() => setMenuOpen(false)}
+              // 다른 요소와 같은 둥근 모서리 언어: 메뉴 폭을 꽉 채운 각진 블록 대신 안쪽으로 들인 둥근 항목
+              sx={{ mx: 1, mb: 0.25, borderRadius: '8px', '&.Mui-selected': { bgcolor: 'primary.main', color: 'primary.contrastText', '&:hover': { bgcolor: 'primary.dark' } } }}>
               <ListItemText primary={l} />
             </ListItemButton>
           ))}
         </List>
       </Drawer>
-      <Box component="main" sx={{ flex: 1, p: 3, minWidth: 0 }}><Toolbar /><GuideCard role={me?.role} /><Outlet /></Box>
+      <Box component="main" sx={{ flex: 1, p: { xs: 2, md: 3 }, minWidth: 0 }}>
+        <Toolbar />
+        {/* 안내 카드는 쪽 제목(h1) 바로 아래에 나온다 */}
+        <PageExtra.Provider value={<GuideCard role={me?.role} />}><Outlet /></PageExtra.Provider>
+      </Box>
     </Box>
   )
 }
@@ -90,7 +104,7 @@ function Dashboard() {
       <Loading q={q} />
       {d && (
         <>
-          <Stack direction="row" flexWrap="wrap" gap={2} sx={{ mb: 2 }}>
+          <StatGrid>
             <Stat label="재직 근로자" value={d.activeWorkers} />
             <Stat label="아직 출근 전" value={d.notCheckedIn} />
             <Stat label="진행 중 업무" value={d.tasksInProgress} hint={`기한 초과 ${d.tasksOverdue}건`} />
@@ -102,7 +116,7 @@ function Dashboard() {
             </>) : (<>
               <Stat label="승인 대기 휴가" value={d.leavesPending} /><Stat label="게시 중 공고" value={d.openPostings} />
             </>)}
-          </Stack>
+          </StatGrid>
           {!isVM && d.lastMonthReport && (
             <Alert severity={d.lastMonthReport.warnings ? 'warning' : 'success'} sx={{ mb: 2 }} action={<Button onClick={() => nav(`/admin/reports/employment?from=${d.lastMonthReport.month}&to=${d.lastMonthReport.month}`)}>리포트 열기</Button>}>
               지난달({d.lastMonthReport.month}) 고용 리포트: 장애인 근로자 {d.lastMonthReport.workers}명, 고용 인정 인원 추정 <b>{d.lastMonthReport.recognizedCount}명</b>, 데이터 경고 {d.lastMonthReport.warnings}건
@@ -115,7 +129,8 @@ function Dashboard() {
           )}
           <Section title="오늘 근무 현황">
             <DataTable caption="오늘 근무 현황" rows={d.today} onRow={(r: any) => nav(`/admin/workers/${r.employmentId}`)} cols={[
-              { label: '근로자', render: (r: any) => r.workerName }, { label: '기업', render: (r: any) => r.companyName },
+              // 기업 담당자는 자기 기업만 보므로 기업 열은 매니저에게만 보인다
+              { label: '근로자', render: (r: any) => r.workerName }, ...(isVM ? [{ label: '기업', render: (r: any) => r.companyName }] : []),
               { label: '상태', render: (r: any) => <Chip size="small" label={r.state} /> }, { label: '근태', render: (r: any) => r.status ? <StatusChip value={r.status} /> : '-' }]} />
           </Section>
         </>
@@ -141,7 +156,7 @@ function Workers() {
       </Stack>
       <Loading q={q} />
       {q.data && <DataTable caption="재직 근로자 목록" rows={q.data} onRow={(r: any) => nav(`/admin/workers/${r.id}`)} cols={[
-        { label: '이름', render: (r: any) => r.workerName }, { label: '기업', render: (r: any) => r.companyName },
+        { label: '이름', render: (r: any) => r.workerName }, ...(isVM ? [{ label: '기업', render: (r: any) => r.companyName }] : []),
         { label: '장애', render: (r: any) => `${lb(r.disabilityType)} · ${lb(r.disabilityDegree)}` },
         { label: '입사일', render: (r: any) => r.startDate }, { label: '퇴사일', render: (r: any) => r.endDate ?? '-' },
         { label: '주 소정', render: (r: any) => r.contract ? `${r.contract.weeklyWorkHours}h` : '-' },
@@ -172,13 +187,13 @@ function WorkerDetail() {
       {e && (
         <>
           <PageTitle>{e.workerName} <Typography component="span" color="text.secondary">{e.companyName} · {lb(e.disabilityType)} {lb(e.disabilityDegree)}</Typography></PageTitle>
-          <Stack direction="row" flexWrap="wrap" gap={2} sx={{ mb: 2 }}>
+          <StatGrid>
             <Stat label="재직 상태" value={lbIn('employment', e.status)} hint={`${e.startDate} ~ ${e.endDate ?? ''}`} />
             {s && <Stat label="이번 달 출근" value={`${s.attended}일`} hint={`지각 ${s.late} · 결근 ${s.absent}`} />}
             {st && <Stat label="이번 달 업무일지 제출률" value={`${st.submitRate}%`} hint={hm(st.totalMinutes)} />}
             <Stat label="업무" value={`진행 ${tk.filter((t) => t.status === 'IN_PROGRESS').length}건`} hint={`완료 ${tk.filter((t) => t.status === 'COMPLETED').length} · 기한 초과 ${tk.filter((t) => t.overdue).length}`} />
             {lb2 && <Stat label={`${lb2.year}년 연차`} value={`잔여 ${lb2.remaining}일`} hint={`부여 ${lb2.granted} · 사용 ${lb2.used} · 승인 대기 ${lb2.pending}`} />}
-          </Stack>
+          </StatGrid>
           <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
             <Tab label="근로계약" /><Tab label="이력서" />{isVM && <Tab label="상담 이력" />}
           </Tabs>
@@ -814,6 +829,7 @@ function CounselingList({ workerId }: { workerId?: number }) {
   const workers = useQ<any[]>(['all-workers'], '/workers')
   const a = useAct()
   const [open, setOpen] = useState(false)
+  const [delTarget, setDelTarget] = useState<any>(null)
   const blank = { workerId: workerId ?? '', method: 'PHONE', counseledAt: kstLocal(new Date().toISOString()), topic: '', content: '', conditionScore: 3, followUp: '' }
   const [f, setF] = useState<any>(blank)
   const startEdit = (r: any) => { a.setMsg(null); setF({ id: r.id, workerId: r.workerId, method: r.method, counseledAt: kstLocal(r.counseledAt), topic: r.topic, content: r.content, conditionScore: r.conditionScore, followUp: r.followUp ?? '' }); setOpen(true) }
@@ -840,7 +856,10 @@ function CounselingList({ workerId }: { workerId?: number }) {
       {q.data && <DataTable caption="상담보고서" rows={q.data} cols={[{ label: '일시', render: (r: any) => kst(r.counseledAt) }, { label: '근로자', render: (r: any) => r.workerName },
         { label: '기업', render: (r: any) => r.companyName ?? '-' }, { label: '방식', render: (r: any) => lb(r.method) }, { label: '주제', render: (r: any) => r.topic },
         { label: '점수', render: (r: any) => `${r.conditionScore}/5` }, { label: '내용', render: (r: any) => r.content }, { label: '후속 조치', render: (r: any) => r.followUp },
-        { label: '', render: (r: any) => <Box sx={{ whiteSpace: 'nowrap' }}><Button size="small" onClick={() => startEdit(r)}>수정</Button><Button size="small" color="error" onClick={() => { if (confirm('이 상담보고서를 삭제할까요?')) a.run(() => del(`/counseling/${r.id}`), '삭제했습니다.') }}>삭제</Button></Box> }]} />}
+        { label: '', render: (r: any) => <Box sx={{ whiteSpace: 'nowrap' }}><Button size="small" onClick={() => startEdit(r)}>수정</Button><Button size="small" color="error" onClick={() => setDelTarget(r)}>삭제</Button></Box> }]} />}
+      <ConfirmDialog open={!!delTarget} title="상담보고서를 삭제할까요?" okText="상담보고서 삭제"
+        text={delTarget ? `${delTarget.workerName} · ${kst(delTarget.counseledAt)} 상담보고서를 삭제합니다. 삭제하면 되돌릴 수 없습니다.` : ''}
+        onClose={() => setDelTarget(null)} onOk={() => a.run(() => del(`/counseling/${delTarget.id}`), '삭제했습니다.')} />
       <Dialog open={open} onClose={() => setOpen(false)} fullWidth>
         <DialogTitle>{f.id ? '상담보고서 수정' : '상담보고서 작성'}</DialogTitle>
         <DialogContent><Stack spacing={2} sx={{ mt: 1 }}>
@@ -940,13 +959,13 @@ function Report() {
       )}
       {r && r.months.map((m: any) => (
         <Section key={m.month} title={`${m.month}${m.inProgress ? ' (오늘까지 집계, 진행 중)' : ''}`}>
-          <Stack direction="row" gap={2} flexWrap="wrap" sx={{ mb: 2 }}>
+          <StatGrid>
             <Stat label="재직 장애인" value={m.summary.workers} hint={`중증 ${m.summary.severe} · 경증 ${m.summary.mild}`} />
             <Stat label="고용 인정 인원 추정" value={`${m.summary.recognizedCount}명`} hint={`제외 가능 ${m.summary.excluded} · 확인 필요 ${m.summary.needsReview}`} />
             <Stat label="평균 출근율" value={`${m.summary.avgAttendanceRate}%`} />
             <Stat label="평균 업무일지 제출률" value={`${m.summary.avgSubmitRate}%`} />
             <Stat label="총 실근로시간" value={hm(m.summary.totalWorkMinutes)} />
-          </Stack>
+          </StatGrid>
           <DataTable caption={`${m.month} 근로자별 리포트`} rows={m.workers} cols={[
             { label: '근로자', render: (w: any) => w.person.name }, { label: '장애정도', render: (w: any) => lb(w.person.disabilityDegree) },
             { label: '월 소정', render: (w: any) => w.conditions ? `${w.conditions.monthlyHours}h` : '-' }, { label: '출근/근무일', render: (w: any) => `${w.attendance.attended}/${w.attendance.workdays}` },

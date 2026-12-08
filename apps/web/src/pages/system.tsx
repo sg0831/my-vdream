@@ -5,7 +5,7 @@ import { del, post, put } from '../api'
 import { L, lb } from '../labels'
 import { MessageDetail, MessagesPage, NotificationsPage } from '../shared'
 import { useAuth } from '../auth'
-import { ConfirmDialog, DataTable, Loading, PageTitle, Stat, Status, StatusChip, useAct, useQ } from '../ui'
+import { ConfirmDialog, DataTable, Loading, PageTitle, Stat, StatGrid, Status, StatusChip, useAct, useQ } from '../ui'
 import { AdminLayout, SA_MENU } from './admin'
 import { MyInfo } from './mobile'
 
@@ -20,12 +20,12 @@ function SysDashboard() {
       <Status msg={a.msg} />
       <Loading q={q} />
       {d && (
-        <Stack direction="row" flexWrap="wrap" gap={2}>
+        <StatGrid>
           <Stat label="기업" value={d.companies} />
           {Object.entries(d.users).map(([k, v]) => <Stat key={k} label={`${lb(k)} 계정`} value={v as number} />)}
           <Stat label="구직중 근로자" value={d.seekers} /><Stat label="재직 근로자" value={d.activeWorkers} />
           <Stat label="게시 중 공고" value={d.publishedPostings} /><Stat label="오늘 출근" value={d.checkedInToday} />
-        </Stack>
+        </StatGrid>
       )}
       <Dialog open={confirm} onClose={() => setConfirm(false)}>
         <DialogTitle>모든 데이터를 시드 상태로 되돌릴까요?</DialogTitle>

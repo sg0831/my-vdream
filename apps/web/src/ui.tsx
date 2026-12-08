@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert, Badge, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem,
-  Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, useMediaQuery,
+  Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography, alpha, useMediaQuery, useTheme,
 } from '@mui/material'
 import MailOutlineIcon from '@mui/icons-material/MailOutline'
 import NotificationsNoneIcon from '@mui/icons-material/NotificationsNone'
@@ -11,6 +11,7 @@ import SwapHorizIcon from '@mui/icons-material/SwapHoriz'
 import OpenInNewIcon from '@mui/icons-material/OpenInNew'
 import HomeOutlinedIcon from '@mui/icons-material/HomeOutlined'
 import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined'
+import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import { errMsg, get } from './api'
 import { homeOf, useAuth } from './auth'
 import { WEEK, WEEK_KO } from './labels'
@@ -44,19 +45,32 @@ export function Status({ msg }: { msg: { ok: boolean; text: string } | null }) {
 }
 
 export function StatusChip({ value, label }: { value?: string | null; label?: string }) {
+  const dark = useTheme().palette.mode === 'dark'
   const c = tone(value)
   const s = c === 'default' ? null : tokens.status[c]
-  return <Chip component="span" size="small" label={label ?? lb(value)} sx={s ? { bgcolor: s.bg, color: s.text, fontWeight: 700 } : { fontWeight: 700 }} />
+  // 다크 모드에서 연한 파스텔 배경을 그대로 쓰면 어두운 화면에서 칩만 튀므로 상태색을 옅게 섞는다
+  const sx = !s ? { fontWeight: 700 } : dark ? { bgcolor: alpha(s.main, 0.2), color: s.textDark, fontWeight: 700 } : { bgcolor: s.bg, color: s.text, fontWeight: 700 }
+  return <Chip component="span" size="small" label={label ?? lb(value)} sx={sx} />
 }
+
+/** 색 있는 바탕(앱바, 남색 카드) 위 color="inherit" 버튼의 호버. 기본값(검정 4%)은 어두운 바탕에서 보이지 않는다 */
+export const INHERIT_HOVER = { '&:hover': { bgcolor: 'color-mix(in srgb, currentColor 12%, transparent)' } }
+
+/** 레이아웃이 쪽 제목 바로 아래에 넣을 내용(관리 화면의 안내 카드). 제목이 항상 본문의 첫 요소가 되게 한다 */
+export const PageExtra = createContext<ReactNode>(null)
 
 export function PageTitle({ children, action }: { children: ReactNode; action?: ReactNode }) {
   const ref = useRef<HTMLHeadingElement>(null)
+  const extra = useContext(PageExtra)
   useEffect(() => { ref.current?.focus() }, [])
   return (
-    <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 2, gap: 1, flexWrap: 'wrap' }}>
-      <Typography variant="h1" component="h1" tabIndex={-1} ref={ref} sx={{ outline: 'none' }}>{children}</Typography>
-      {action}
-    </Stack>
+    <>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 2, gap: 1, flexWrap: 'wrap' }}>
+        <Typography variant="h1" component="h1" tabIndex={-1} ref={ref} sx={{ outline: 'none' }}>{children}</Typography>
+        {action}
+      </Stack>
+      {extra}
+    </>
   )
 }
 
@@ -76,13 +90,20 @@ export function Section({ title, children, action }: { title?: string; children:
   )
 }
 
+/** 통계 카드 묶음. 마지막 줄 카드도 같은 폭을 유지하고(늘어나지 않음), 같은 줄 카드끼리 라벨·숫자·보조 줄의 높이를 맞춘다 */
+export function StatGrid({ children, min = 150 }: { children: ReactNode; min?: number }) {
+  return <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(auto-fill, minmax(${min}px, 1fr))`, columnGap: 2, rowGap: 2, mb: 2 }}>{children}</Box>
+}
+
 export function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
+  // subgrid: 라벨이 두 줄로 감긴 카드가 있어도 같은 줄의 숫자가 같은 높이에 놓인다
+  const sub = { display: 'grid', gridRow: 'span 3', gridTemplateRows: 'subgrid', rowGap: 0 }
   return (
-    <Card variant="outlined" sx={{ flex: '1 1 150px' }}>
-      <CardContent>
+    <Card variant="outlined" sx={sub}>
+      <CardContent sx={sub}>
         <Typography variant="body2" color="text.secondary">{label}</Typography>
-        <Typography sx={{ fontSize: 28, fontWeight: 800 }}>{value}</Typography>
-        {hint && <Typography variant="body2" color="text.secondary">{hint}</Typography>}
+        <Typography sx={{ fontSize: 28, fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>{value}</Typography>
+        <Typography variant="body2" color="text.secondary">{hint}</Typography>
       </CardContent>
     </Card>
   )
@@ -167,10 +188,10 @@ export function UnreadBadges({ base }: { base: string }) {
   const m = q.data?.messages ?? 0
   return (
     <Stack direction="row">
-      <IconButton aria-label={`쪽지함, 읽지 않은 쪽지 ${m}개`} onClick={() => nav(`${base}/messages`)} color="inherit">
+      <IconButton aria-label={`쪽지함, 읽지 않은 쪽지 ${m}개`} onClick={() => nav(`${base}/messages`)} color="inherit" sx={INHERIT_HOVER}>
         <Badge badgeContent={m} color="error"><MailOutlineIcon /></Badge>
       </IconButton>
-      <IconButton aria-label={`알림, 읽지 않은 알림 ${n}개`} onClick={() => nav(`${base}/notifications`)} color="inherit">
+      <IconButton aria-label={`알림, 읽지 않은 알림 ${n}개`} onClick={() => nav(`${base}/notifications`)} color="inherit" sx={INHERIT_HOVER}>
         <Badge badgeContent={n} color="error"><NotificationsNoneIcon /></Badge>
       </IconButton>
     </Stack>
@@ -179,16 +200,18 @@ export function UnreadBadges({ base }: { base: string }) {
 
 const ROLES = [['WORKER', '근로자'], ['COMPANY_MANAGER', '기업 담당자'], ['VDREAM_MANAGER', '브이드림 매니저'], ['SYSTEM_ADMIN', '시스템관리자']]
 
-export function RoleSwitcher({ compact }: { compact?: boolean }) {
+export function RoleSwitcher({ compact, iconOnly }: { compact?: boolean; iconOnly?: boolean }) {
   const { me, demo } = useAuth()
   const nav = useNavigate()
   const [el, setEl] = useState<HTMLElement | null>(null)
   if (!me?.isDemo) return null
   return (
     <>
-      <Button color="inherit" startIcon={<SwapHorizIcon />} onClick={(e) => setEl(e.currentTarget)} aria-haspopup="menu" size={compact ? 'small' : 'medium'}>
-        다른 역할로 보기
-      </Button>
+      {iconOnly
+        ? <IconButton color="inherit" aria-label="다른 역할로 보기" aria-haspopup="menu" onClick={(e) => setEl(e.currentTarget)} sx={INHERIT_HOVER}><SwapHorizIcon /></IconButton>
+        : <Button color="inherit" startIcon={<SwapHorizIcon />} onClick={(e) => setEl(e.currentTarget)} aria-haspopup="menu" size={compact ? 'small' : 'medium'} sx={INHERIT_HOVER}>
+          다른 역할로 보기
+        </Button>}
       <Menu anchorEl={el} open={!!el} onClose={() => setEl(null)}>
         {ROLES.map(([r, l]) => (
           <MenuItem key={r} selected={me.role === r} onClick={async () => { setEl(null); const u = await demo(r); nav(homeOf(u.role)) }}>{l}</MenuItem>
@@ -199,7 +222,8 @@ export function RoleSwitcher({ compact }: { compact?: boolean }) {
 }
 
 export function ThemeToggle({ onToggle }: { onToggle: () => void }) {
-  return <Tooltip title="밝게/어둡게 전환"><IconButton aria-label="밝은 테마와 어두운 테마 전환" onClick={onToggle} color="inherit"><DarkModeOutlinedIcon /></IconButton></Tooltip>
+  // 옆의 쪽지·알림 아이콘과 같게 툴팁 없이 접근성 이름만 둔다 (툴팁은 축소된 휴대폰 프레임 밖 크기로 떠서 배지를 가렸다)
+  return <IconButton aria-label="밝은 테마와 어두운 테마 전환" onClick={onToggle} color="inherit" sx={INHERIT_HOVER}><DarkModeOutlinedIcon /></IconButton>
 }
 
 /** 데스크톱에서 근로자 화면을 휴대폰 프레임 안에 보여준다 (DEMO-003, DEMO-004) */
@@ -223,13 +247,13 @@ export function PhoneFrame({ children }: { children: ReactNode }) {
     <Box sx={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, p: 2, flexWrap: 'wrap',
       background: `linear-gradient(135deg, ${tokens.mint.gradientStart} 0%, ${tokens.mint[500]} 45%, ${tokens.mint[700]} 100%)` }}>
       {/* 민트 위 흰 글자는 대비가 부족해 금지(기술스펙 6.2.1). 안내문은 남색 카드 위에 둔다 */}
-      <Stack spacing={1.5} sx={{ color: '#FFFFFF', maxWidth: 260, bgcolor: tokens.navy[950], borderRadius: 3, p: 2 }}>
+      <Stack spacing={1.5} sx={{ color: '#FFFFFF', maxWidth: 260, bgcolor: tokens.navy[950], borderRadius: 1, p: 2 }}>
         <Typography sx={{ fontWeight: 800, fontSize: 22 }}>my-vdream<br />근로자 화면</Typography>
         <Typography sx={{ color: '#FFFFFF' }}>실제 휴대폰에서는 화면 전체로 보입니다. 데스크톱에서는 휴대폰 크기(390×844)로 보여 드립니다.</Typography>
         <RoleSwitcher compact />
-        <Button variant="contained" startIcon={<OpenInNewIcon />} onClick={openPopup} sx={{ bgcolor: tokens.violet[500], color: '#FFFFFF' }}>새 창으로 열기</Button>
+        <Button variant="contained" startIcon={<OpenInNewIcon />} onClick={openPopup} sx={{ bgcolor: tokens.violet[500], color: '#FFFFFF', '&:hover': { bgcolor: tokens.violet[700] } }}>새 창으로 열기</Button>
         {blocked && <Alert severity="info">팝업이 차단되었습니다. 현재 화면에서 그대로 보셔도 됩니다.</Alert>}
-        <Button variant="outlined" startIcon={<HomeOutlinedIcon />} onClick={() => nav('/')} sx={{ color: '#FFFFFF', borderColor: '#FFFFFF' }}>처음 화면으로</Button>
+        <Button variant="outlined" startIcon={<HomeOutlinedIcon />} onClick={() => nav('/')} sx={{ color: '#FFFFFF', borderColor: '#FFFFFF', '&:hover': { borderColor: '#FFFFFF', bgcolor: 'rgba(255,255,255,0.12)' } }}>처음 화면으로</Button>
       </Stack>
       <Box sx={{ width: (390 + 24) * scale, height: FRAME_H * scale, flexShrink: 0 }}>
       <Box sx={{ width: 390 + 24, height: FRAME_H, p: '12px', borderRadius: '48px', bgcolor: tokens.navy[950], boxShadow: '0 30px 80px rgba(12,9,24,.45)', boxSizing: 'border-box',
@@ -240,7 +264,7 @@ export function PhoneFrame({ children }: { children: ReactNode }) {
         </Box>
       </Box>
       </Box>
-      <Card sx={{ maxWidth: 260, bgcolor: 'rgba(255,255,255,0.96)', color: tokens.gray[90] }}>
+      <Card elevation={0} sx={{ maxWidth: 260, bgcolor: '#FFFFFF', color: tokens.gray[90] }}>
         <CardContent>
           <Typography sx={{ fontWeight: 800, mb: 1 }}>이 화면에서 해볼 것</Typography>
           <Typography component="ol" sx={{ pl: 2.5, m: 0, '& li': { mb: 0.75 } }}>
@@ -278,7 +302,7 @@ export function WorkDaysField({ value, onChange }: { value: string; onChange: (v
 
 export function BackLink() {
   const nav = useNavigate()
-  return <Button onClick={() => nav(-1)} sx={{ mb: 1, px: 0 }}>← 뒤로</Button>
+  return <Button onClick={() => nav(-1)} startIcon={<ArrowBackIcon />} sx={{ mb: 1, ml: -1 }}>뒤로</Button>
 }
 
 export function errorText(e: unknown) { return errMsg(e) }

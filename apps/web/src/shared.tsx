@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Box, Button, Checkbox, Chip, FormControlLabel, List, ListItemButton, ListItemText, MenuItem, Stack, Tab, Tabs, TextField, Typography } from '@mui/material'
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import { del, post } from './api'
 import type { MsgIn } from './api-types'
 import { useAuth } from './auth'
@@ -176,8 +177,11 @@ export function NoticesPage() {
       <Loading q={q} />
       {q.data?.map((n) => (
         <Section key={n.id}>
-          <Button onClick={() => setOpen(open === n.id ? null : n.id)} aria-expanded={open === n.id} sx={{ justifyContent: 'flex-start', p: 0, textAlign: 'left' }}>
-            {n.isPinned && <Chip size="small" label="고정" sx={{ mr: 1 }} />}{n.title}
+          {/* 펼침 행: 기본 여백을 유지해 호버 배경이 글자에 붙지 않게 하고, 펼침 상태는 화살표로도 보여 준다 */}
+          <Button fullWidth color="inherit" onClick={() => setOpen(open === n.id ? null : n.id)} aria-expanded={open === n.id}
+            endIcon={<ExpandMoreIcon sx={{ transform: open === n.id ? 'rotate(180deg)' : 'none' }} />}
+            sx={{ justifyContent: 'space-between', textAlign: 'left', mx: -1, width: 'calc(100% + 16px)' }}>
+            <Box component="span">{n.isPinned && <Chip component="span" size="small" label="고정" sx={{ mr: 1 }} />}{n.title}</Box>
           </Button>
           {open === n.id && <Typography sx={{ whiteSpace: 'pre-wrap', mt: 1 }}>{n.content}</Typography>}
         </Section>

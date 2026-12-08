@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { Outlet, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   Alert, AppBar, BottomNavigation, BottomNavigationAction, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, Dialog, DialogActions,
-  DialogContent, DialogTitle, FormControlLabel, IconButton, List, ListItemButton, ListItemText, MenuItem, Stack, TextField, Toolbar, Typography,
+  DialogContent, DialogTitle, FormControlLabel, IconButton, Link, List, ListItemButton, ListItemText, MenuItem, Stack, TextField, Toolbar, Typography,
 } from '@mui/material'
 import HomeIcon from '@mui/icons-material/Home'
+import HomeOutlinedIcon from '@mui/icons-material/HomeOutlined'
 import ChecklistIcon from '@mui/icons-material/Checklist'
 import EditNoteIcon from '@mui/icons-material/EditNote'
 import EventAvailableIcon from '@mui/icons-material/EventAvailable'
+import EventAvailableOutlinedIcon from '@mui/icons-material/EventAvailableOutlined'
 import MenuIcon from '@mui/icons-material/Menu'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import { api, del, errMsg, get, openFile, post, put } from '../../api'
@@ -17,8 +19,9 @@ import type { LeaveIn } from '../../api-types'
 import { MessageCompose, MessageDetail, MessagesPage, NoticesPage, NotificationsPage } from '../../shared'
 import { BackLink, Empty, Loading, PageTitle, PhoneFrame, RoleSwitcher, Section, Status, StatusChip, ThemeToggle, UnreadBadges, useAct, useQ } from '../../ui'
 
-const TABS = [['/m', '홈', <HomeIcon />], ['/m/tasks', '업무', <ChecklistIcon />], ['/m/log', '일지', <EditNoteIcon />],
-  ['/m/attendance', '근태', <EventAvailableIcon />], ['/m/more', '더보기', <MenuIcon />]] as const
+// [경로, 이름, 기본 아이콘, 선택 아이콘]. 기본은 선형, 선택된 탭만 채움형으로 바꾼다
+const TABS = [['/m', '홈', <HomeOutlinedIcon />, <HomeIcon />], ['/m/tasks', '업무', <ChecklistIcon />, <ChecklistIcon />], ['/m/log', '일지', <EditNoteIcon />, <EditNoteIcon />],
+  ['/m/attendance', '근태', <EventAvailableOutlinedIcon />, <EventAvailableIcon />], ['/m/more', '더보기', <MenuIcon />, <MenuIcon />]] as const
 const BIG = { minHeight: 56, fontSize: 18 }
 
 function MobileLayout({ onToggleTheme }: { onToggleTheme: () => void }) {
@@ -35,10 +38,11 @@ function MobileLayout({ onToggleTheme }: { onToggleTheme: () => void }) {
             <UnreadBadges base="/m" />
           </Toolbar>
         </AppBar>
-        <Box component="main" sx={{ flex: 1, overflowY: 'auto', p: 2, pb: 3 }}><Outlet /></Box>
+        <Box component="main" sx={{ flex: 1, overflowY: 'auto', p: 2, pb: 3, scrollbarWidth: 'thin' }}><Outlet /></Box>
         <BottomNavigation component="nav" aria-label="주요 메뉴" showLabels value={cur} onChange={(_, v) => nav(v)}
           sx={{ borderTop: 1, borderColor: 'divider', height: 64, flexShrink: 0 }}>
-          {TABS.map(([p, l, i]) => <BottomNavigationAction key={p} value={p} label={l} icon={i} sx={{ minWidth: 0, '& .MuiBottomNavigationAction-label': { fontSize: 14 } }} />)}
+          {/* 선택 탭 라벨이 커지는 MUI 기본값(.Mui-selected)을 막아 탭을 바꿀 때 글자가 출렁이지 않게 한다 */}
+          {TABS.map(([p, l, i, ia]) => <BottomNavigationAction key={p} value={p} label={l} icon={cur === p ? ia : i} sx={{ minWidth: 0, '& .MuiBottomNavigationAction-label, & .MuiBottomNavigationAction-label.Mui-selected': { fontSize: 14 } }} />)}
         </BottomNavigation>
       </Box>
     </PhoneFrame>
@@ -68,29 +72,27 @@ function Home() {
       {d?.employment && (
         <>
           <Typography color="text.secondary" sx={{ mb: 2 }}>{d.employment.companyName} · 근무 {d.workStart}~{d.workEnd}</Typography>
-          {d.employment.status === 'PENDING' ? <Alert severity="info">아직 출근 시작일 전입니다.</Alert> : !rec?.checkInAt ? (
-            <Button fullWidth variant="contained" size="large" sx={{ ...BIG, minHeight: 72, fontSize: 22 }} disabled={a.busy} onClick={() => act('in')}>출근하기</Button>
+          {d.employment.status === 'PENDING' ? <Alert severity="info" sx={{ mb: 2 }}>아직 출근 시작일 전입니다.</Alert> : !rec?.checkInAt ? (
+            <Button fullWidth variant="contained" size="large" sx={{ ...BIG, minHeight: 72, fontSize: 22, mb: 2 }} disabled={a.busy} onClick={() => act('in')}>출근하기</Button>
           ) : !rec.checkOutAt ? (
-            <Button fullWidth variant="contained" color="secondary" size="large" sx={{ ...BIG, minHeight: 72, fontSize: 22 }} disabled={a.busy} onClick={() => act('out')}>퇴근하기</Button>
-          ) : <Alert severity="success">오늘 근무를 마쳤습니다.</Alert>}
+            <Button fullWidth variant="contained" color="secondary" size="large" sx={{ ...BIG, minHeight: 72, fontSize: 22, mb: 2 }} disabled={a.busy} onClick={() => act('out')}>퇴근하기</Button>
+          ) : <Alert severity="success" sx={{ mb: 2 }}>오늘 근무를 마쳤습니다.</Alert>}
           {rec?.checkInAt && (
-            <Typography sx={{ mt: 1 }} role="note">출근 {kst(rec.checkInAt, false)}{rec.checkOutAt ? ` · 퇴근 ${kst(rec.checkOutAt, false)}` : ''} · <StatusChip value={rec.status} /></Typography>
+            <Typography sx={{ mt: -1, mb: 2 }} role="note">출근 {kst(rec.checkInAt, false)}{rec.checkOutAt ? ` · 퇴근 ${kst(rec.checkOutAt, false)}` : ''} · <StatusChip value={rec.status} /></Typography>
           )}
           {/* 출퇴근 직후 대화상자를 닫았어도 당일에는 사유를 남길 수 있다 */}
           {rec?.lateMinutes > 0 && <Button size="small" onClick={() => setReason('late')}>{rec.workerLateReason ? '지각 사유 수정' : '지각 사유 남기기'}</Button>}
           {rec?.earlyLeaveMinutes > 0 && <Button size="small" onClick={() => setReason('early')}>{rec.workerEarlyLeaveReason ? '조퇴 사유 수정' : '조퇴 사유 남기기'}</Button>}
           <Status msg={a.msg} />
           <Section title="오늘 할 일" action={<Button onClick={() => nav('/m/tasks')}>전체 보기</Button>}>
-            {d.todoTasks.length ? d.todoTasks.slice(0, 3).map((t: any) => (
-              <Card key={t.id} variant="outlined" sx={{ mb: 1 }}>
-                <CardActionArea onClick={() => nav(`/m/tasks/${t.id}`)} aria-label={`업무 ${t.title}, ${lb(t.status)}, 우선순위 ${lbIn('priority', t.priority)}${t.overdue ? ', 기한 초과' : ''}`}>
-                  <CardContent sx={{ py: 1.5 }}>
-                    <Typography sx={{ fontWeight: 700 }}>{t.title}</Typography>
-                    <Stack direction="row" spacing={1} sx={{ mt: 0.5 }}><StatusChip value={t.status} />{t.priority === 'HIGH' && <Chip size="small" label="우선순위 높음" />}{t.overdue && <StatusChip value="ABSENT" label="기한 초과" />}</Stack>
-                  </CardContent>
-                </CardActionArea>
-              </Card>
-            )) : <Empty text="오늘 할 업무가 없습니다." />}
+            {/* 카드 안에 같은 색 카드를 겹치지 않고 구분선이 있는 목록으로 보여 준다 */}
+            {d.todoTasks.length ? <List disablePadding sx={{ mx: -1, mb: 1 }}>{d.todoTasks.slice(0, 3).map((t: any) => (
+              <ListItemButton key={t.id} divider onClick={() => nav(`/m/tasks/${t.id}`)} sx={{ px: 1, py: 1.25, display: 'block', borderRadius: 1 }}
+                aria-label={`업무 ${t.title}, ${lb(t.status)}, 우선순위 ${lbIn('priority', t.priority)}${t.overdue ? ', 기한 초과' : ''}`}>
+                <Typography sx={{ fontWeight: 700 }}>{t.title}</Typography>
+                <Stack direction="row" spacing={1} sx={{ mt: 0.5 }}><StatusChip value={t.status} />{t.priority === 'HIGH' && <Chip size="small" label="우선순위 높음" />}{t.overdue && <StatusChip value="ABSENT" label="기한 초과" />}</Stack>
+              </ListItemButton>
+            ))}</List> : <Empty text="오늘 할 업무가 없습니다." />}
             <Typography color="text.secondary">오늘 완료 {d.completedToday}건</Typography>
           </Section>
           <Section title="오늘 업무일지">
@@ -101,7 +103,7 @@ function Home() {
           </Section>
         </>
       )}
-      {ann.data?.[0] && <Section title="공지"><Button onClick={() => nav('/m/more/notices')} sx={{ p: 0, textAlign: 'left' }}>{ann.data[0].title}</Button></Section>}
+      {ann.data?.[0] && <Section title="공지"><Link component="button" underline="hover" onClick={() => nav('/m/more/notices')} sx={{ textAlign: 'left', fontWeight: 700 }}>{ann.data[0].title}</Link></Section>}
       <ReasonDialog kind={reason} recordId={rec?.id} initial={(reason === 'late' ? rec?.workerLateReason : rec?.workerEarlyLeaveReason) ?? ''} onClose={() => setReason(null)} />
     </Box>
   )
@@ -610,6 +612,7 @@ function JobDetail() {
 }
 
 function Applications() {
+  const nav = useNavigate()
   const q = useQ<any[]>(['my-apps'], '/applications/me')
   const a = useAct()
   return (
@@ -617,7 +620,7 @@ function Applications() {
       <BackLink />
       <PageTitle>지원 현황</PageTitle>
       <Loading q={q} />
-      {q.data && !q.data.length && <Empty text="지원한 공고가 없습니다." />}
+      {q.data && !q.data.length && <><Empty text="지원한 공고가 없습니다." /><Button variant="outlined" onClick={() => nav('/m/more/jobs')}>채용 공고 보기</Button></>}
       {q.data?.map((x) => (
         <Section key={x.id} title={x.postingTitle}>
           <Typography>{x.companyName} · <StatusChip value={x.status} /></Typography>

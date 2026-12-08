@@ -501,7 +501,7 @@ function Leaves() {
 `SysDashboard`(데모 초기화 버튼 포함), `SysCompanies`, `SysUsers`, `SysAnnouncements`. 대화상자 하나로 등록과 수정을 겸한다(`f.id`가 있으면 수정).
 
 #### `pages/Landing.tsx`
-역할 카드(`ROLES`), 기술 스택(`STACK`), 확장 계획(`ROADMAP`), 아이디 로그인. `VITE_GITHUB_URL`이 있을 때만 GitHub 링크를 보여 준다.
+역할 카드(`ROLES`), 해결하는 문제(`PROBLEMS`), 기술 스택(`STACK`), 확장 계획(`ROADMAP`), 아이디 로그인. `VITE_GITHUB_URL`이 있을 때만 GitHub 링크를 보여 준다.
 
 ### 2.5 타입
 
