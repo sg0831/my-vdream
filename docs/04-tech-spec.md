@@ -124,7 +124,7 @@ my-vdream/
 │  ├─ Caddyfile
 │  ├─ docker-compose.yml        # 운영: caddy, api, web-build, mysql
 │  ├─ docker-compose.local.yml  # 운영 구성을 로컬에서 띄울 때의 오버라이드 (compose.prod.yaml이 불러온다)
-│  ├─ deploy.sh                 # EC2에서 docker compose pull && up -d (CD가 SSH로 호출)
+│  ├─ deploy.sh                 # EC2에서 DB 백업 → 지정 태그로 pull·up → 헬스 체크 → 실패 시 자동 롤백 (CD가 SSH로 호출)
 │  └─ ec2-bootstrap.sh          # 새 EC2에 docker 설치, 저장소 clone, .env 자리
 ├─ scripts/
 │  └─ generate-types.sh         # 컨테이너에서 OpenAPI JSON 내보내기 → openapi-typescript 실행
@@ -640,8 +640,8 @@ Caddyfile:
 1. EC2 생성, 탄력적 IP 연결, 보안 그룹 설정, IAM 역할(S3) 부여.
 2. `deploy/ec2-bootstrap.sh`로 Docker, Compose 설치, 저장소 clone(`deploy/` 폴더만 사용), 배포용 SSH 키 쌍 생성.
 3. 도메인 A 레코드를 탄력적 IP로 설정하고 전파 확인.
-4. GitHub 저장소 Secrets에 `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`(개인키), `DOMAIN` 등록. GHCR 패키지는 공개로 두어 EC2에서 로그인 없이 pull.
-5. EC2에 `.env` 작성 후 첫 1회만 `deploy/deploy.sh` 수동 실행. Caddy가 인증서를 자동 발급한다.
+4. GitHub 저장소 Secrets에 `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`(개인키), `EC2_HOST_FINGERPRINT`(호스트 키 SHA256 지문), `DOMAIN` 등록. GHCR 패키지는 공개로 두어 EC2에서 로그인 없이 pull.
+5. EC2에 `.env` 작성 후 첫 배포는 Actions의 deploy 워크플로(수동 실행)로 한다. 수동으로 할 때는 `IMAGE_TAG=sha-<CI를 통과한 커밋> bash deploy/deploy.sh`. Caddy가 인증서를 자동 발급한다.
 6. `https://{DOMAIN}/api/health`와 랜딩 페이지 확인, 데모 초기화 1회 실행.
 7. 이후 배포는 PR을 main에 머지하면 `deploy.yml`이 자동 수행한다 (11.4). 서버에 직접 들어가는 일은 장애 대응 때만.
 
@@ -693,54 +693,20 @@ PR과 `main` push마다 실행. 러너에 Python·Node를 설치하지 않고 �
 
 ### 11.4 CD 워크플로 (`.github/workflows/deploy.yml`)
 
-`main`에 push(=PR 머지)되면 실행. CI 성공을 기다리지 않고 별도로 돌되, 11.1의 보호 규칙 때문에 CI를 통과한 코드만 `main`에 들어온다.
+`main`에 들어온 커밋의 CI(`ci.yml`의 api·web·integration)가 **성공으로 끝난 뒤에만** 실행된다(`on: workflow_run`). 브랜치 보호만 믿지 않는다: 관리자 우회 push나 보호 규칙 변경이 있어도 CI를 통과하지 못한 커밋은 배포되지 않는다. 수동 실행(`workflow_dispatch`)도 그 커밋의 CI 성공 기록을 확인한 뒤에만 진행한다.
 
 | 단계 | 내용 |
 |---|---|
-| 1. 빌드·푸시 | `docker/build-push-action`으로 `apps/api`, `apps/web` 이미지를 빌드해 GHCR에 `latest`와 `sha-<커밋>` 두 태그로 푸시. `GITHUB_TOKEN`으로 로그인하므로 별도 비밀 없음. 레이어 캐시(`cache-from: type=gha`) |
-| 2. 배포 | `appleboy/ssh-action`으로 EC2에 접속해 `cd ~/my-vdream && git pull && bash deploy/deploy.sh` 실행. `deploy.sh`는 `docker compose pull && docker compose up -d --remove-orphans && docker image prune -f` |
-| 3. 확인 | `curl -fsS https://${DOMAIN}/api/health`가 200이 아니면 잡 실패. 실패 시 GitHub가 메일 알림 |
-| 환경 | GitHub Environment `production`에 Secrets를 두고 잡에 `environment: production` 지정. Deployments 탭에 배포 이력이 남는다 |
+| 0. 커밋 고정 | CI가 검사한 커밋(`workflow_run.head_sha`)을 `DEPLOY_SHA`로 고정한다. 그 사이 `main`에 새 커밋이 와도 이 실행은 검사를 통과한 커밋만 다룬다 |
+| 1. 빌드·푸시 | `DEPLOY_SHA`를 체크아웃해 `apps/api`, `apps/web` 이미지를 GHCR에 `sha-<커밋>`(배포용)과 `latest`(표시용)로 푸시 |
+| 2. 배포 | `appleboy/ssh-action`(호스트 키 지문 `EC2_HOST_FINGERPRINT` 고정)으로 접속해 `git fetch && git checkout <DEPLOY_SHA>`로 compose 파일까지 같은 커밋에 맞춘 뒤 `IMAGE_TAG=sha-<DEPLOY_SHA> bash deploy/deploy.sh`. `git pull`이나 `latest`를 쓰지 않으므로 "검사한 코드 = 실행되는 코드"가 보장된다 |
+| 3. deploy.sh | 배포 전 `mysqldump` 백업(`backups/`, 최근 10개) → `docker compose pull && up -d` → API 컨테이너 안에서 헬스 체크(최대 3분) → 성공하면 태그를 `deploy/.last-good-tag`에 기록, 실패하면 직전 정상 태그로 자동 롤백하고 실패로 끝난다 |
+| 4. 외부 확인 | `curl https://${DOMAIN}/api/health` 재시도. 실패하면 잡 실패(메일 알림) |
+| 환경 | GitHub Environment `production`에 Secrets를 두고 잡에 `environment: production` 지정. 필수 검토자를 두면 배포 전 사람 승인을 받을 수 있다 |
 
-```yaml
-name: deploy
-on:
-  push:
-    branches: [main]
-concurrency: { group: deploy, cancel-in-progress: false }
-jobs:
-  build-and-deploy:
-    runs-on: ubuntu-latest
-    environment: production
-    permissions: { contents: read, packages: write }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/login-action@v3
-        with: { registry: ghcr.io, username: ${{ github.actor }}, password: ${{ secrets.GITHUB_TOKEN }} }
-      - uses: docker/build-push-action@v6
-        with:
-          context: apps/api
-          push: true
-          tags: ghcr.io/${{ github.repository_owner }}/my-vdream-api:latest,ghcr.io/${{ github.repository_owner }}/my-vdream-api:sha-${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - uses: docker/build-push-action@v6
-        with:
-          context: apps/web
-          push: true
-          tags: ghcr.io/${{ github.repository_owner }}/my-vdream-web:latest,ghcr.io/${{ github.repository_owner }}/my-vdream-web:sha-${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: cd ~/my-vdream && git pull --ff-only && bash deploy/deploy.sh
-      - run: curl -fsS https://${{ secrets.DOMAIN }}/api/health
-```
+워크플로 전문은 `.github/workflows/deploy.yml`을 본다.
 
-롤백: 문제가 생기면 EC2에서 `IMAGE_TAG=sha-<이전 커밋> bash deploy/deploy.sh`로 이전 이미지를 올린다. compose 파일은 `image: ghcr.io/.../my-vdream-api:${IMAGE_TAG:-latest}` 형태로 태그를 변수화한다.
+롤백: 자동 롤백 외에 수동으로는 EC2에서 `IMAGE_TAG=sha-<이전 커밋> bash deploy/deploy.sh`. 마이그레이션이 적용된 뒤라면 `backups/`의 배포 전 덤프로 DB 상태를 확인한다.
 
 ### 11.5 왜 이 구성인가 (다른 선택지와 비교)
 

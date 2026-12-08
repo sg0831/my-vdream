@@ -48,7 +48,8 @@ from ..enums import JobPostingStatus as PS
 from ..enums import ResignationStatus as RS
 from ..ratelimit import limiter
 from ..schemas import In
-from ..storage import save_upload
+from ..storage import delete_file, save_upload
+from ..validation import check, date_order, positive, required_text, work_days, work_hours
 
 router = APIRouter()
 FINAL = {AS.DOCUMENT_FAILED, AS.FAILED, AS.HIRED, AS.CANCELLED}
@@ -121,19 +122,35 @@ class ResumeIn(In):
 
 
 def save_resume(db: Session, u: M.User, body: ResumeIn) -> None:
-    u.name, u.phone, u.email = body.name, body.phone, body.email
+    """보낸 항목만 고친다. 빠진 항목은 기존 값을 지우지 않는다."""
+    sent = body.model_fields_set
+    u.name = required_text(body.name, "이름")
+    check(body.birth_date is None or body.birth_date < today_kst(), "생년월일은 오늘 이전이어야 합니다.")
+    for e in body.educations:
+        required_text(e.institution, "학교명")
+        date_order(e.start_date, e.end_date, "학력의 종료일은 시작일 이후여야 합니다.")
+    for c in body.careers:
+        required_text(c.institution, "근무처")
+        date_order(c.start_date, c.end_date, "경력의 종료일은 시작일 이후여야 합니다.")
+    if "phone" in sent:
+        u.phone = body.phone
+    if "email" in sent:
+        u.email = body.email
     p = u.profile or M.WorkerProfile(user_id=u.id)
     db.add(p)
-    data = body.model_dump(exclude={"name", "phone", "email", "educations", "careers", "desired_job_fields"})
+    data = body.model_dump(include=sent, exclude={"name", "phone", "email", "educations", "careers", "desired_job_fields"})
     for k, v in data.items():
         setattr(p, k, v)
-    p.desired_job_fields = ",".join(f.value for f in body.desired_job_fields) or None
-    db.query(M.Education).filter(M.Education.worker_id == u.id).delete()
-    db.query(M.Career).filter(M.Career.worker_id == u.id).delete()
-    for i, e in enumerate(body.educations):
-        db.add(M.Education(worker_id=u.id, sort_order=i, **e.model_dump()))
-    for i, c in enumerate(body.careers):
-        db.add(M.Career(worker_id=u.id, sort_order=i, **c.model_dump()))
+    if "desired_job_fields" in sent:
+        p.desired_job_fields = ",".join(f.value for f in body.desired_job_fields) or None
+    if "educations" in sent:
+        db.query(M.Education).filter(M.Education.worker_id == u.id).delete()
+        for i, e in enumerate(body.educations):
+            db.add(M.Education(worker_id=u.id, sort_order=i, **e.model_dump()))
+    if "careers" in sent:
+        db.query(M.Career).filter(M.Career.worker_id == u.id).delete()
+        for i, c in enumerate(body.careers):
+            db.add(M.Career(worker_id=u.id, sort_order=i, **c.model_dump()))
     db.commit()
 
 
@@ -167,7 +184,11 @@ async def upload_photo(request: Request, worker_id: int, file: UploadFile = File
     if not p:
         raise not_found("이력서")
     f = await save_upload(db, file, FilePurpose.PROFILE_PHOTO, user.id)
+    old = db.get(M.File, p.photo_file_id) if p.photo_file_id else None
     p.photo_file_id = f.id
+    db.flush()
+    if old:  # 바꾼 사진의 이전 파일은 어디에서도 쓰지 않으므로 지운다
+        delete_file(db, old)
     db.commit()
     return ok(ser(p))
 
@@ -259,6 +280,22 @@ class PostingIn(In):
     deadline_date: date | None = None
 
 
+def check_posting(body: PostingIn, check_dates: bool = True) -> None:
+    body.title = required_text(body.title, "공고 제목")
+    body.main_duties = required_text(body.main_duties, "주요 업무")
+    body.work_days = work_days(body.work_days)
+    work_hours(body.work_start_time, body.work_end_time, body.weekly_work_hours)
+    positive(body.salary_amount, "급여")
+    check(body.headcount >= 1, "모집 인원은 1명 이상이어야 합니다.")
+    if body.contract_type == ContractType.FIXED_TERM:
+        check(body.expected_end_date is not None, "기간제 계약은 계약 종료 예정일을 입력해 주세요.")
+    date_order(body.expected_start_date, body.expected_end_date, "계약 종료 예정일은 출근 예정일 이후여야 합니다.")
+    if check_dates:
+        today = today_kst()
+        check(body.expected_start_date >= today, "출근 예정일은 오늘 이후여야 합니다.")
+        check(body.deadline_date is None or body.deadline_date >= today, "모집 마감일은 오늘 이후여야 합니다.")
+
+
 def posting_out(db: Session, p: M.JobPosting, user: CurrentUser | None = None) -> dict:
     extra = {"companyName": p.company.name, "managerName": p.company.manager.name if p.company.manager else None,
              "applicantCount": db.query(M.JobApplication).filter(M.JobApplication.job_posting_id == p.id, M.JobApplication.status != AS.CANCELLED).count(),
@@ -316,6 +353,7 @@ def create_posting(body: PostingIn, user: CurrentUser = Depends(require(CM, VM))
     cid = user.company_id if user.role == CM else body.company_id
     if not cid or not db.get(M.Company, cid):
         raise AppError("COMPANY_REQUIRED", "기업을 선택해 주세요.")
+    check_posting(body)
     p = M.JobPosting(**body.model_dump(exclude={"company_id"}), company_id=cid, created_by=user.id,
                      author_type=PostingAuthorType.COMPANY if user.role == CM else PostingAuthorType.VDREAM)
     db.add(p)
@@ -327,9 +365,12 @@ def create_posting(body: PostingIn, user: CurrentUser = Depends(require(CM, VM))
 def update_posting(pid: int, body: PostingIn, user: CurrentUser = Depends(require(CM, VM)), db: Session = Depends(get_db)):
     p = get_posting(db, pid, user)
     if p.status in (PS.DRAFT, PS.REJECTED):
+        check_posting(body)
         for k, v in body.model_dump(exclude={"company_id"}).items():
             setattr(p, k, v)
     elif p.status == PS.PUBLISHED:
+        check(body.headcount >= 1, "모집 인원은 1명 이상이어야 합니다.")
+        check(body.deadline_date is None or body.deadline_date >= today_kst(), "모집 마감일은 오늘 이후여야 합니다.")
         p.deadline_date, p.headcount = body.deadline_date, body.headcount
     else:
         raise AppError("POSTING_NOT_EDITABLE", "이 상태의 공고는 수정할 수 없습니다.")
@@ -356,6 +397,9 @@ def _transition(p: M.JobPosting, allowed: set[PS], to: PS) -> None:
 @router.post("/job-postings/{pid}/submit")
 def submit_posting(pid: int, user: CurrentUser = Depends(require(CM)), db: Session = Depends(get_db)):
     p = get_posting(db, pid, user)
+    if p.author_type != PostingAuthorType.COMPANY:
+        raise AppError("INVALID_TRANSITION", "브이드림이 작성한 공고는 브이드림이 직접 게시합니다.")
+    check(p.expected_start_date >= today_kst(), "출근 예정일이 지났습니다. 공고를 고친 뒤 승인 요청해 주세요.")
     _transition(p, {PS.DRAFT, PS.REJECTED}, PS.PENDING_APPROVAL)
     notify(db, company_manager_ids(db, p.company_id), "POSTING_APPROVAL_REQUESTED", "공고 승인 요청", f"[{p.company.name}] {p.title}", f"/admin/postings/{p.id}")
     db.commit()
@@ -366,6 +410,7 @@ def submit_posting(pid: int, user: CurrentUser = Depends(require(CM)), db: Sessi
 def approve_posting(pid: int, user: CurrentUser = Depends(require(VM)), db: Session = Depends(get_db)):
     p = get_posting(db, pid, user)
     _transition(p, {PS.PENDING_APPROVAL}, PS.PUBLISHED)
+    check(p.expected_start_date >= today_kst(), "출근 예정일이 지난 공고는 게시할 수 없습니다. 반려해 주세요.")
     p.approved_by, p.approved_at = user.id, utcnow()
     notify(db, company_cm_ids(db, p.company_id), "POSTING_APPROVED", "공고 승인", f"{p.title} 공고가 게시되었습니다.", f"/admin/postings/{p.id}")
     db.commit()
@@ -378,6 +423,7 @@ def publish_posting(pid: int, user: CurrentUser = Depends(require(VM)), db: Sess
     if p.author_type != PostingAuthorType.VDREAM:
         raise AppError("INVALID_TRANSITION", "기업 작성 공고는 승인 절차를 거쳐야 합니다.")
     _transition(p, {PS.DRAFT}, PS.PUBLISHED)
+    check(p.expected_start_date >= today_kst(), "출근 예정일이 지난 공고는 게시할 수 없습니다. 공고를 고쳐 주세요.")
     p.approved_by, p.approved_at = user.id, utcnow()
     notify(db, company_cm_ids(db, p.company_id), "POSTING_PUBLISHED", "공고 게시", f"브이드림이 {p.title} 공고를 게시했습니다.", f"/admin/postings/{p.id}")
     db.commit()
@@ -394,7 +440,7 @@ def reject_posting(pid: int, body: ReasonIn, user: CurrentUser = Depends(require
     if not (body.reason or "").strip():
         raise AppError("REASON_REQUIRED", "반려 사유를 적어 주세요.")
     _transition(p, {PS.PENDING_APPROVAL}, PS.REJECTED)
-    p.reject_reason = body.reason
+    p.reject_reason = body.reason.strip()
     notify(db, company_cm_ids(db, p.company_id), "POSTING_REJECTED", "공고 반려", f"{p.title}: {body.reason or ''}", f"/admin/postings/{p.id}")
     db.commit()
     return ok(posting_out(db, p))
@@ -428,13 +474,13 @@ def apply(pid: int, body: ApplyIn, user: CurrentUser = Depends(require(WK)), db:
         raise AppError("POSTING_NOT_OPEN", "지원할 수 없는 공고입니다.")
     if current_employment(db, user.id):
         raise AppError("EMPLOYED", "재직 중에는 지원할 수 없습니다.")
+    if db.query(M.JobApplication).filter(M.JobApplication.job_posting_id == pid, M.JobApplication.worker_id == user.id).first():
+        raise AppError("ALREADY_APPLIED", "이미 지원한 공고입니다.")
     prof = db.query(M.WorkerProfile).filter(M.WorkerProfile.user_id == user.id).first()
     if prof.job_seeking_status != JobSeekingStatus.SEEKING:
         if not body.register_seeking:
             raise AppError("NOT_SEEKING", "구직 등록이 필요합니다.", 409)
         set_seeking(db, user.id, True, user)
-    if db.query(M.JobApplication).filter(M.JobApplication.job_posting_id == pid, M.JobApplication.worker_id == user.id).first():
-        raise AppError("ALREADY_APPLIED", "이미 지원한 공고입니다.")
     a = M.JobApplication(job_posting_id=pid, worker_id=user.id)
     db.add(a)
     notify(db, company_cm_ids(db, p.company_id) + company_manager_ids(db, p.company_id), "APPLICATION_RECEIVED", "새 지원",
@@ -518,9 +564,10 @@ class InterviewIn(In):
 @router.post("/applications/{aid}/interview")
 def interview(aid: int, body: InterviewIn, user: CurrentUser = Depends(require(CM, VM)), db: Session = Depends(get_db)):
     a = get_app(db, aid, user)
+    at_utc = (body.interview_at if body.interview_at.tzinfo else body.interview_at.replace(tzinfo=KST)).astimezone(UTC).replace(tzinfo=None)
+    check(at_utc > utcnow(), "면접 일시는 지금 이후로 정해 주세요.")
     _progress(db, a, user, {AS.DOCUMENT_PASSED, AS.INTERVIEW_SCHEDULED}, AS.INTERVIEW_SCHEDULED, "면접 일정 안내", f"{a.posting.title} 면접 일정이 정해졌습니다.")
-    at = body.interview_at
-    a.interview_at = (at if at.tzinfo else at.replace(tzinfo=KST)).astimezone(UTC).replace(tzinfo=None)
+    a.interview_at = at_utc
     a.interview_method, a.interview_location, a.interview_note = body.interview_method, body.interview_location, body.interview_note
     db.commit()
     return ok(app_out(db, a))
@@ -543,17 +590,26 @@ class HireIn(In):
 def hire(aid: int, body: HireIn, user: CurrentUser = Depends(require(CM, VM)), db: Session = Depends(get_db)):
     a = get_app(db, aid, user)
     p, today = a.posting, today_kst()
+    check(body.start_date >= today, "출근 시작일은 오늘 이후 날짜로 정해 주세요.", "INVALID_DATE")
     if a.status == AS.HIRED and a.employment_id:  # 출근일 변경
         e = db.get(M.Employment, a.employment_id)
         if employment_status(e, today) != EmploymentStatus.PENDING:
             raise AppError("ALREADY_STARTED", "이미 출근이 시작되어 변경할 수 없습니다.")
-        e.start_date = e.contract.start_date = a.start_date = body.start_date
+        if e.contract and e.contract.end_date:
+            date_order(body.start_date, e.contract.end_date, "출근 시작일은 계약 종료일 이전이어야 합니다.")
+        e.start_date = a.start_date = body.start_date
+        if e.contract:
+            e.contract.start_date = body.start_date
+        notify(db, [a.worker_id], "HIRED", "출근 시작일 변경", f"{p.company.name} 출근 시작일이 {body.start_date}로 바뀌었습니다.", "/m/more/contract")
+        other = company_manager_ids(db, p.company_id) if user.role == CM else company_cm_ids(db, p.company_id)
+        notify(db, other, "HIRED", "출근 시작일 변경", f"{a.worker.name} · {body.start_date}", f"/admin/employments/{e.id}")
         db.commit()
         return ok(app_out(db, a))
     if a.status != AS.PASSED:
         raise AppError("INVALID_TRANSITION", "최종 합격자만 출근일을 정할 수 있습니다.")
     if current_employment(db, a.worker_id, today):
         raise AppError("EMPLOYED", "이미 재직 중인 근로자입니다.")
+    date_order(body.start_date, p.expected_end_date, "출근 시작일은 공고의 계약 종료 예정일 이전이어야 합니다.")
     e = M.Employment(worker_id=a.worker_id, company_id=p.company_id, job_application_id=a.id, start_date=body.start_date)
     db.add(e)
     db.flush()
@@ -568,7 +624,8 @@ def hire(aid: int, body: HireIn, user: CurrentUser = Depends(require(CM, VM)), d
     others = db.query(M.JobApplication).filter(M.JobApplication.worker_id == a.worker_id, M.JobApplication.id != a.id, M.JobApplication.status.notin_(FINAL))
     for o in others:  # 입사가 정해지면 진행 중이던 다른 지원은 닫는다
         o.status, o.cancelled_at, o.last_updated_by = AS.CANCELLED, utcnow(), user.id
-        notify(db, company_cm_ids(db, o.posting.company_id), "APPLICATION_CANCELLED", "지원 취소", f"{a.worker.name}님이 다른 기업에 입사해 {o.posting.title} 지원이 취소되었습니다.",
+        where = "같은 기업의 다른 공고에" if o.posting.company_id == p.company_id else "다른 기업에"
+        notify(db, company_cm_ids(db, o.posting.company_id), "APPLICATION_CANCELLED", "지원 취소", f"{a.worker.name}님이 {where} 입사해 {o.posting.title} 지원이 취소되었습니다.",
                f"/admin/postings/{o.job_posting_id}")
     notify(db, [a.worker_id], "HIRED", "출근 시작일 확정", f"{p.company.name} 출근 시작일은 {body.start_date}입니다.", "/m/more/contract")
     other = company_manager_ids(db, p.company_id) if user.role == CM else company_cm_ids(db, p.company_id)
@@ -648,6 +705,15 @@ class ContractIn(In):
 @router.put("/employments/{eid}/contract")
 def update_contract(eid: int, body: ContractIn, user: CurrentUser = Depends(require(CM, VM)), db: Session = Depends(get_db)):
     e = get_emp(db, eid, user)
+    body.work_location = required_text(body.work_location, "근무 장소")
+    body.job_description = required_text(body.job_description, "업무 내용")
+    body.work_days = work_days(body.work_days)
+    work_hours(body.work_start_time, body.work_end_time, body.weekly_work_hours)
+    date_order(body.start_date, body.end_date, "계약 종료일은 계약 시작일 이후여야 합니다.")
+    check(body.contract_type != ContractType.FIXED_TERM or body.end_date is not None, "기간제 계약은 계약 종료일을 입력해 주세요.")
+    check(body.break_minutes >= 0, "휴게 시간은 0분 이상이어야 합니다.")
+    check(body.annual_leave_days is None or body.annual_leave_days >= 0, "연차 일수는 0일 이상이어야 합니다.")
+    positive(body.salary_amount, "급여")
     c = e.contract or M.EmploymentContract(employment_id=e.id)
     db.add(c)
     for k, v in body.model_dump().items():
@@ -678,7 +744,7 @@ def request_resign(body: ResgIn, user: CurrentUser = Depends(require(WK)), db: S
         raise AppError("REASON_REQUIRED", "퇴사 사유를 적어 주세요.")
     if db.query(M.ResignationRequest).filter(M.ResignationRequest.employment_id == e.id, M.ResignationRequest.status == RS.PENDING).first():
         raise AppError("ALREADY_REQUESTED", "이미 처리 대기 중인 퇴사 신청이 있습니다.")
-    r = M.ResignationRequest(employment_id=e.id, worker_id=user.id, planned_date=body.planned_date, reason=body.reason)
+    r = M.ResignationRequest(employment_id=e.id, worker_id=user.id, planned_date=body.planned_date, reason=body.reason.strip())
     db.add(r)
     notify(db, company_manager_ids(db, e.company_id), "RESIGNATION_REQUESTED", "퇴사 신청", f"{user.name} ({e.company.name}) 퇴사 예정일 {body.planned_date}", "/admin/resignations")
     db.commit()
@@ -724,10 +790,13 @@ class ResgReviewIn(In):
 @router.post("/resignations/{rid}/approve")
 def approve_resign(rid: int, body: ResgReviewIn, user: CurrentUser = Depends(require(VM)), db: Session = Depends(get_db)):
     r = _get_resg(db, rid)
-    r.status, r.reviewed_by, r.reviewed_at, r.review_note = RS.APPROVED, user.id, utcnow(), body.note
-    r.confirmed_date = body.confirmed_date or r.planned_date
-    if r.confirmed_date < r.employment.start_date:
+    confirmed = body.confirmed_date or r.planned_date
+    if confirmed < r.employment.start_date:
         raise AppError("INVALID_DATE", "퇴사일은 입사일 이후여야 합니다.")
+    if confirmed < today_kst():
+        raise AppError("INVALID_DATE", "퇴사일은 오늘 이후 날짜로 확정해 주세요.")
+    r.status, r.reviewed_by, r.reviewed_at, r.review_note = RS.APPROVED, user.id, utcnow(), (body.note or "").strip() or None
+    r.confirmed_date = confirmed
     r.employment.end_date = r.confirmed_date
     notify(db, [r.worker_id], "RESIGNATION_APPROVED", "퇴사 승인", f"퇴사일이 {r.confirmed_date}로 확정되었습니다.", "/m/more/resign")
     notify(db, company_cm_ids(db, r.employment.company_id), "RESIGNATION_APPROVED", "퇴사 통보", f"{r.worker.name} 퇴사일 {r.confirmed_date} · {r.reason}", "/admin/resignations")
@@ -738,8 +807,9 @@ def approve_resign(rid: int, body: ResgReviewIn, user: CurrentUser = Depends(req
 @router.post("/resignations/{rid}/reject")
 def reject_resign(rid: int, body: ResgReviewIn, user: CurrentUser = Depends(require(VM)), db: Session = Depends(get_db)):
     r = _get_resg(db, rid)
-    r.status, r.reviewed_by, r.reviewed_at, r.review_note = RS.REJECTED, user.id, utcnow(), body.note
-    notify(db, [r.worker_id], "RESIGNATION_REJECTED", "퇴사 반려", body.note or "", "/m/more/resign")
+    note = required_text(body.note, "반려 사유")
+    r.status, r.reviewed_by, r.reviewed_at, r.review_note = RS.REJECTED, user.id, utcnow(), note
+    notify(db, [r.worker_id], "RESIGNATION_REJECTED", "퇴사 반려", note, "/m/more/resign")
     db.commit()
     return ok(resg_out(r))
 

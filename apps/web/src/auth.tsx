@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { get, post, TOKEN_KEY } from './api'
 
 export type Me = { id: number; loginId: string; name: string; role: string; companyId: number | null; companyName: string | null; isDemo: boolean;
-  phone?: string; email?: string; employment?: { id: number; companyId: number; companyName: string; status: string } | null }
+  isSuperAdmin?: boolean; phone?: string; email?: string; employment?: { id: number; companyId: number; companyName: string; status: string } | null }
 type Ctx = { me: Me | null; loading: boolean; demo: (role: string) => Promise<Me>; login: (id: string, pw: string) => Promise<Me>; logout: () => void; reload: () => Promise<void> }
 const AuthCtx = createContext<Ctx>(null!)
 export const useAuth = () => useContext(AuthCtx)

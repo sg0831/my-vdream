@@ -5,7 +5,7 @@ import { del, post } from './api'
 import type { MsgIn } from './api-types'
 import { useAuth } from './auth'
 import { kst } from './labels'
-import { BackLink, Empty, Loading, PageTitle, Section, Status, useAct, useQ } from './ui'
+import { BackLink, ConfirmDialog, Empty, Loading, PageTitle, Section, Status, useAct, useQ } from './ui'
 
 /** 쪽지함 (MESG-005, MESG-006) — 모바일과 관리자 화면 공용 */
 export function MessagesPage({ base }: { base: string }) {
@@ -42,7 +42,10 @@ export function MessageDetail({ base }: { base: string }) {
   const nav = useNavigate()
   const q = useQ<any>(['message', id], `/messages/${id}`)
   const a = useAct()
+  const [delOpen, setDelOpen] = useState(false)
   const m = q.data
+  // 답장 제목은 'RE: '를 한 번만 붙인다 (RE: RE: … 로 쌓이지 않게)
+  const replyTitle = (t: string) => `RE: ${t.replace(/^(\s*RE:\s*)+/i, '')}`
   return (
     <Box>
       <BackLink />
@@ -60,11 +63,13 @@ export function MessageDetail({ base }: { base: string }) {
           )}
           <Stack direction="row" spacing={1}>
             {!m.isSender && (m.canReply
-              ? <Button variant="contained" onClick={() => nav(`${base}/messages/new?to=${m.sender.id}&reply=${m.id}&title=${encodeURIComponent('RE: ' + m.title)}`)}>답장</Button>
+              ? <Button variant="contained" onClick={() => nav(`${base}/messages/new?to=${m.sender.id}&reply=${m.id}&title=${encodeURIComponent(replyTitle(m.title))}`)}>답장</Button>
               : <Typography color="text.secondary" role="note">이 사용자에게는 답장할 수 없습니다.</Typography>)}
-            <Button color="error" onClick={() => a.run(() => del(`/messages/${m.id}?box=${m.isSender ? 'sent' : 'inbox'}`)).then(() => nav(`${base}/messages`))}>삭제</Button>
+            <Button color="error" onClick={() => setDelOpen(true)}>삭제</Button>
           </Stack>
           <Status msg={a.msg} />
+          <ConfirmDialog open={delOpen} title="쪽지 삭제" text={`'${m.title}' 쪽지를 ${m.isSender ? '보낸' : '받은'} 쪽지함에서 지울까요? 상대방의 쪽지함에는 남습니다.`} okText="삭제"
+            onClose={() => setDelOpen(false)} onOk={() => a.run(() => del(`/messages/${m.id}?box=${m.isSender ? 'sent' : 'inbox'}`)).then((r) => { if (r !== undefined) nav(`${base}/messages`) })} />
         </>
       )}
     </Box>
@@ -97,7 +102,9 @@ export function MessageCompose({ base }: { base: string }) {
       <BackLink />
       <PageTitle>쪽지 쓰기</PageTitle>
       <Loading q={r} />
-      {r.data && !r.data.canSend && <Typography role="note" sx={{ mb: 2 }}>재직 중인 기업이 생기면 쪽지를 보낼 수 있습니다.</Typography>}
+      {r.data && !r.data.canSend && <Typography role="note" sx={{ mb: 2 }}>{me?.role === 'COMPANY_MANAGER'
+        ? '아직 쪽지를 보낼 수 있는 사람이 없습니다. 재직(예정) 근로자가 생기거나 브이드림 담당 매니저가 지정되면 보낼 수 있습니다.'
+        : '재직 중인 기업이 생기면 쪽지를 보낼 수 있습니다.'}</Typography>}
       {r.data?.canSend && (
         <Stack spacing={2}>
           {isVM && (

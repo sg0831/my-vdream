@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 
 afterEach(cleanup)
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { daysKo, hm, kstTime, lb, lbIn, tone } from './labels'
 import { AuthProvider } from './auth'
-import { PhoneFrame, StatusChip } from './ui'
+import { DataTable, PhoneFrame, PromptDialog, StatusChip } from './ui'
 
 function wrap(ui: React.ReactNode) {
   return render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><AuthProvider>{ui}</AuthProvider></MemoryRouter></QueryClientProvider>)
@@ -54,5 +54,42 @@ describe('PhoneFrame', () => {
     wrap(<PhoneFrame><p>근로자 화면</p></PhoneFrame>)
     expect(screen.getByText('근로자 화면')).toBeTruthy()
     expect(screen.queryByText('새 창으로 열기')).toBeNull()
+  })
+})
+
+describe('DataTable', () => {
+  it('행에서 Enter를 누르면 행을 열고, 행 안 버튼의 Enter는 행 이동을 일으키지 않는다', () => {
+    const opened: number[] = []
+    const clicked: number[] = []
+    wrap(<DataTable caption="표" rows={[{ id: 1 }]} onRow={(r) => opened.push(r.id)}
+      cols={[{ label: '동작', render: (r) => <button onClick={() => clicked.push(r.id)}>승인</button> }]} />)
+    const row = screen.getByRole('button', { name: '승인' }).closest('tr')!
+    fireEvent.keyDown(screen.getByRole('button', { name: '승인' }), { key: 'Enter' })
+    expect(opened).toEqual([])
+    fireEvent.keyDown(row, { key: 'Enter' })
+    expect(opened).toEqual([1])
+  })
+})
+
+describe('PromptDialog', () => {
+  it('필수 입력이 비어 있으면 확인할 수 없고, 앞뒤 공백을 지운 값을 넘긴다', () => {
+    const got: string[] = []
+    wrap(<PromptDialog open title="반려 사유" label="사유" required onClose={() => {}} onOk={(v) => got.push(v)} />)
+    const ok = screen.getByRole('button', { name: '확인' }) as HTMLButtonElement
+    expect(ok.disabled).toBe(true)
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '   ' } })
+    expect(ok.disabled).toBe(true)
+    fireEvent.change(input, { target: { value: '  서류 보완 필요  ' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(got).toEqual(['서류 보완 필요'])
+  })
+  it('Shift+Enter는 줄바꿈으로 두고 확인하지 않는다', () => {
+    const got: string[] = []
+    wrap(<PromptDialog open title="메모" label="메모" onClose={() => {}} onOk={(v) => got.push(v)} />)
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '첫 줄' } })
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+    expect(got).toEqual([])
   })
 })

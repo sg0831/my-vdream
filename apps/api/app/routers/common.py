@@ -17,6 +17,7 @@ from ..core import (
     forbidden,
     get_current_user,
     hash_pw,
+    is_super_admin,
     make_token,
     not_found,
     ok,
@@ -36,13 +37,15 @@ from ..enums import (
 )
 from ..ratelimit import limiter
 from ..schemas import In
+from ..validation import check, required_text
 
 router = APIRouter()
 
 
 def user_summary(db: Session, u: M.User) -> dict:
     d = {"id": u.id, "loginId": u.login_id, "name": u.name, "role": u.role.value, "phone": u.phone, "email": u.email,
-         "companyId": u.company_id, "companyName": u.company.name if u.company else None, "isDemo": u.is_demo}
+         "companyId": u.company_id, "companyName": u.company.name if u.company else None, "isDemo": u.is_demo,
+         "isSuperAdmin": is_super_admin(u)}
     if u.role == WK:
         emp = current_employment(db, u.id)
         d["employment"] = {"id": emp.id, "companyId": emp.company_id, "companyName": emp.company.name,
@@ -177,8 +180,14 @@ class AnnIn(In):
     is_pinned: bool = False
 
 
+def _check_ann(body: AnnIn) -> None:
+    body.title = required_text(body.title, "제목")
+    body.content = required_text(body.content, "내용")
+
+
 @router.post("/announcements")
 def create_ann(body: AnnIn, user: CurrentUser = Depends(require(SA)), db: Session = Depends(get_db)):
+    _check_ann(body)
     a = M.Announcement(**body.model_dump(), author_id=user.id)
     db.add(a)
     db.commit()
@@ -188,8 +197,9 @@ def create_ann(body: AnnIn, user: CurrentUser = Depends(require(SA)), db: Sessio
 @router.put("/announcements/{aid}")
 def update_ann(aid: int, body: AnnIn, user: CurrentUser = Depends(require(SA)), db: Session = Depends(get_db)):
     a = db.get(M.Announcement, aid)
-    if not a:
+    if not a or a.deleted_at:
         raise not_found("공지")
+    _check_ann(body)
     for k, v in body.model_dump().items():
         setattr(a, k, v)
     db.commit()
@@ -199,7 +209,7 @@ def update_ann(aid: int, body: AnnIn, user: CurrentUser = Depends(require(SA)), 
 @router.delete("/announcements/{aid}")
 def delete_ann(aid: int, user: CurrentUser = Depends(require(SA)), db: Session = Depends(get_db)):
     a = db.get(M.Announcement, aid)
-    if not a:
+    if not a or a.deleted_at:
         raise not_found("공지")
     a.deleted_at = utcnow()
     db.commit()
@@ -236,13 +246,15 @@ def company_out(c: M.Company) -> dict:
 
 
 @router.get("/companies")
-def companies(mine: bool = False, user: CurrentUser = Depends(require(SA, VM)), db: Session = Depends(get_db)):
-    q = db.query(M.Company)
+def companies(mine: bool = False, q: str | None = None, user: CurrentUser = Depends(require(SA, VM)), db: Session = Depends(get_db)):
+    qq = db.query(M.Company)
     if mine:
-        q = q.filter(M.Company.manager_id == user.id)
+        qq = qq.filter(M.Company.manager_id == user.id)
+    if q and q.strip():
+        qq = qq.filter(M.Company.name.contains(q.strip()) | M.Company.business_registration_no.contains(q.strip()))
     today = today_kst()
     out = []
-    for c in q.order_by(M.Company.name):
+    for c in qq.order_by(M.Company.name):
         n = sum(1 for e in db.query(M.Employment).filter(M.Employment.company_id == c.id) if employment_status(e, today) == EmploymentStatus.ACTIVE)
         out.append(company_out(c) | {"activeWorkers": n})
     return ok(out)
@@ -260,6 +272,19 @@ class CompanyIn(In):
     status: OrgStatus = OrgStatus.ACTIVE
 
 
+def _check_company_body(db: Session, body: CompanyIn, cid: int | None = None) -> None:
+    body.name = required_text(body.name, "기업명")
+    brn = (body.business_registration_no or "").strip() or None
+    if brn:
+        check(len(brn.replace("-", "")) == 10 and brn.replace("-", "").isdigit(), "사업자등록번호는 숫자 10자리입니다.")
+        brn = f"{brn.replace('-', '')[:3]}-{brn.replace('-', '')[3:5]}-{brn.replace('-', '')[5:]}"
+        dup = db.query(M.Company).filter(M.Company.business_registration_no == brn, M.Company.id != (cid or 0)).first()
+        if dup:
+            raise AppError("DUPLICATE_BUSINESS_NO", f"이미 등록된 사업자등록번호입니다 ({dup.name}).")
+    body.business_registration_no = brn
+    _check_manager(db, body.manager_id)
+
+
 def _check_manager(db: Session, mid: int | None) -> None:
     if mid is not None:
         m = db.get(M.User, mid)
@@ -269,7 +294,7 @@ def _check_manager(db: Session, mid: int | None) -> None:
 
 @router.post("/companies")
 def create_company(body: CompanyIn, user: CurrentUser = Depends(require(SA)), db: Session = Depends(get_db)):
-    _check_manager(db, body.manager_id)
+    _check_company_body(db, body)
     c = M.Company(**body.model_dump())
     db.add(c)
     db.commit()
@@ -281,7 +306,7 @@ def update_company(cid: int, body: CompanyIn, user: CurrentUser = Depends(requir
     c = db.get(M.Company, cid)
     if not c:
         raise not_found("기업")
-    _check_manager(db, body.manager_id)
+    _check_company_body(db, body, cid)
     for k, v in body.model_dump().items():
         setattr(c, k, v)
     db.commit()
@@ -299,7 +324,14 @@ def users(role: UserRole | None = None, company_id: int | None = None, status: U
         qq = qq.filter(M.User.status == status)
     if q:
         qq = qq.filter((M.User.name.contains(q)) | (M.User.login_id.contains(q)))
-    return ok([ser(u, companyName=u.company.name if u.company else None) for u in qq.order_by(M.User.role, M.User.name)])
+    out = []
+    for u in qq.order_by(M.User.role, M.User.name):
+        company = u.company
+        if u.role == WK:  # 근로자는 users.company_id가 없고 재직(예정) 기업이 소속이다
+            emp = current_employment(db, u.id)
+            company = emp.company if emp else None
+        out.append(ser(u, companyName=company.name if company else None, isSuperAdmin=is_super_admin(u)))
+    return ok(out)
 
 
 class UserIn(In):
@@ -330,12 +362,13 @@ def _check_company(db: Session, role: UserRole, company_id: int | None) -> None:
 
 @router.post("/users")
 def create_user(body: UserIn, user: CurrentUser = Depends(require(SA)), db: Session = Depends(get_db)):
-    if not body.login_id.strip() or not body.name.strip():
+    body.login_id, body.name = body.login_id.strip(), body.name.strip()
+    if not body.login_id or not body.name:
         raise AppError("VALIDATION_ERROR", "아이디와 이름을 입력해 주세요.")
     _check_company(db, body.role, body.company_id)
     _check_password(body.password or "")
-    if db.query(M.User).filter(M.User.login_id == body.login_id).first():
-        raise AppError("LOGIN_ID_TAKEN", "이미 사용 중인 아이디입니다.")
+    if db.query(M.User).filter(M.User.login_id == body.login_id).first() or body.login_id == settings.seed_admin_login_id:
+        raise AppError("LOGIN_ID_TAKEN", "이미 사용 중인 아이디입니다.")  # 슈퍼관리자 아이디는 시드만 만든다
     u = M.User(login_id=body.login_id, name=body.name, role=body.role, phone=body.phone, email=body.email,
                company_id=body.company_id if body.role == CM else None, password_hash=hash_pw(body.password or ""))
     db.add(u)
@@ -351,6 +384,14 @@ def update_user(uid: int, body: UserIn, user: CurrentUser = Depends(require(SA))
     u = db.get(M.User, uid)
     if not u or u.deleted_at:
         raise not_found("계정")
+    actor = db.get(M.User, user.id)
+    if u.role == SA and u.id != actor.id and not is_super_admin(actor):
+        # 공개 데모 SA 등 일반 SA는 다른 SA 계정을 바꿀 수 없다 (비밀번호 초기화·비활성화로 계정을 빼앗는 것을 막는다)
+        raise AppError("SUPER_ADMIN_ONLY", "다른 시스템관리자 계정은 슈퍼관리자만 변경할 수 있습니다.", 403)
+    if is_super_admin(u) and body.status != UserStatus.ACTIVE:
+        raise AppError("SUPER_ADMIN_PROTECTED", "슈퍼관리자 계정은 비활성화할 수 없습니다.", 403)
+    if not body.name.strip():
+        raise AppError("VALIDATION_ERROR", "이름을 입력해 주세요.")
     if u.is_demo and body.status != UserStatus.ACTIVE:
         raise AppError("DEMO_ACCOUNT_PROTECTED", "데모 계정은 비활성화할 수 없습니다.", 403)
     if body.password and u.is_demo:
@@ -361,7 +402,7 @@ def update_user(uid: int, body: UserIn, user: CurrentUser = Depends(require(SA))
     if body.password:
         _check_password(body.password)
         u.password_hash = hash_pw(body.password)
-    u.name, u.phone, u.email, u.status = body.name, body.phone, body.email, body.status
+    u.name, u.phone, u.email, u.status = body.name.strip(), body.phone, body.email, body.status
     db.commit()
     return ok(ser(u))
 

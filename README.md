@@ -150,15 +150,16 @@ docker compose --profile test down
 
 - **GitHub Flow**: `main` 보호(PR 필수, CI 통과 필수), `feat/*`·`fix/*` 브랜치, squash merge
 - **CI** (`.github/workflows/ci.yml`): 로컬과 같은 `docker compose` 명령을 그대로 실행한다. `api`(`api-test`), `web`(OpenAPI 타입 생성물 일치 검사 + `web-test`), `integration`(`integration-test` + 운영 이미지 빌드)
-- **CD** (`.github/workflows/deploy.yml`): `main` 머지 시 API·웹 이미지를 GHCR에 `latest`·`sha-<커밋>`으로 푸시 → SSH로 EC2에서 `deploy/deploy.sh` → 헬스체크
-- 롤백: EC2에서 `IMAGE_TAG=sha-<이전 커밋> bash deploy/deploy.sh`
+- **CD** (`.github/workflows/deploy.yml`): `main`의 커밋이 **CI(api·web·integration)를 모두 통과한 뒤에만** 실행된다(`workflow_run`). 그 커밋으로 고정해 이미지를 GHCR에 `sha-<커밋>`으로 푸시 → SSH(호스트 키 지문 고정)로 EC2 작업 폴더를 같은 커밋으로 맞춤 → `IMAGE_TAG=sha-<커밋> deploy/deploy.sh`
+- `deploy.sh`: 배포 전 DB 백업(`backups/`, 최근 10개) → 기동 → 서버 안 헬스 체크 → 실패하면 직전 정상 태그로 자동 롤백하고 잡을 실패시킨다. `latest` 태그로는 배포하지 않는다
+- 수동 롤백: EC2에서 `IMAGE_TAG=sha-<이전 커밋> bash deploy/deploy.sh`
 
 ## 배포 (AWS)
 
 1. EC2(t3.small, Ubuntu 24.04) 생성, 탄력적 IP, 보안 그룹 80·443, S3 접근 IAM 역할
 2. 도메인 A 레코드를 탄력적 IP로
 3. `bash deploy/ec2-bootstrap.sh <저장소 URL>` 후 `.env` 작성
-4. GitHub Environment `production`에 `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`, `DOMAIN` 등록
+4. GitHub Environment `production`에 `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`, `EC2_HOST_FINGERPRINT`(부트스트랩이 출력하는 `SHA256:…` 호스트 키 지문), `DOMAIN` 등록. Environment에 필수 검토자(required reviewers)를 두면 배포 전 승인 단계도 생긴다
 5. 첫 배포는 `main`에 머지하거나 Actions에서 deploy 수동 실행
 
 ## 확장 계획

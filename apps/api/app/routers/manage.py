@@ -1,6 +1,6 @@
 """CNSL, MESG, EMRP, DASH."""
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
@@ -20,6 +20,7 @@ from ..domain import (
     hourly_wage,
     is_open_employment,
     is_workday,
+    kst_to_utc_naive,
     monthly_scheduled_hours,
     recognition,
     today_kst,
@@ -41,7 +42,8 @@ from ..enums import RecognitionResult as RR
 from ..enums import WorkLogStatus as WS
 from ..labels import ko
 from ..schemas import In
-from .work import month_days, month_range, xlsx_response
+from ..validation import required_text
+from .work import approved_leave_for, month_days, month_range, xlsx_response
 
 router = APIRouter()
 
@@ -56,13 +58,22 @@ class CnslIn(In):
     follow_up: str | None = None
 
 
+def _full_day_leave(db: Session, emp_id: int, d: date) -> bool:
+    lv = approved_leave_for(db, emp_id, d)
+    return bool(lv and lv.leave_type not in (LeaveType.HALF_DAY_AM, LeaveType.HALF_DAY_PM))
+
+
 def _utc(dt: datetime) -> datetime:
     return (dt if dt.tzinfo else dt.replace(tzinfo=KST)).astimezone(UTC).replace(tzinfo=None)
 
 
-def check_score(score: int) -> None:
-    if not 1 <= score <= 5:
+def check_cnsl(body: CnslIn) -> None:
+    if not 1 <= body.condition_score <= 5:
         raise AppError("INVALID_SCORE", "상태 점수는 1~5입니다.")
+    body.topic = required_text(body.topic, "상담 주제")
+    body.content = required_text(body.content, "상담 내용")
+    if _utc(body.counseled_at) > utcnow():
+        raise AppError("FUTURE_COUNSELING", "상담 일시는 지금 이전이어야 합니다. 상담을 마친 뒤 기록해 주세요.")
 
 
 def cnsl_out(db: Session, r: M.CounselingReport) -> dict:
@@ -78,16 +89,17 @@ def list_cnsl(worker_id: int | None = None, company_id: int | None = None, frm: 
         q = q.filter(M.CounselingReport.worker_id == worker_id)
     if company_id:
         q = q.filter(M.CounselingReport.company_id == company_id)
+    # 날짜는 한국 시간 기준이고 counseled_at은 UTC로 저장되어 있다
     if frm:
-        q = q.filter(M.CounselingReport.counseled_at >= datetime.combine(frm, datetime.min.time()))
+        q = q.filter(M.CounselingReport.counseled_at >= kst_to_utc_naive(frm, time.min))
     if to:
-        q = q.filter(M.CounselingReport.counseled_at < datetime.combine(to + timedelta(days=1), datetime.min.time()))
+        q = q.filter(M.CounselingReport.counseled_at < kst_to_utc_naive(to + timedelta(days=1), time.min))
     return ok([cnsl_out(db, r) for r in q.order_by(M.CounselingReport.counseled_at.desc())])
 
 
 @router.post("/counseling")
 def create_cnsl(body: CnslIn, user: CurrentUser = Depends(require(VM)), db: Session = Depends(get_db)):
-    check_score(body.condition_score)
+    check_cnsl(body)
     worker = db.get(M.User, body.worker_id)
     if not worker or worker.role != WK:
         raise not_found("근로자")
@@ -104,7 +116,7 @@ def update_cnsl(rid: int, body: CnslIn, user: CurrentUser = Depends(require(VM))
     r = db.get(M.CounselingReport, rid)
     if not r or r.deleted_at:
         raise not_found("상담보고서")
-    check_score(body.condition_score)
+    check_cnsl(body)
     for k, v in body.model_dump(exclude={"counseled_at", "worker_id"}).items():
         setattr(r, k, v)
     r.counseled_at, r.updated_by = _utc(body.counseled_at), user.id
@@ -222,12 +234,13 @@ def inbox(unread_only: bool = False, user: CurrentUser = Depends(get_current_use
     q = db.query(M.MessageRecipient).filter(M.MessageRecipient.recipient_id == user.id, M.MessageRecipient.deleted_at.is_(None))
     if unread_only:
         q = q.filter(M.MessageRecipient.read_at.is_(None))
-    return ok([msg_row(r.message, r.read_at) for r in q.order_by(M.MessageRecipient.id.desc()).limit(200)])
+    q = q.join(M.Message, M.Message.id == M.MessageRecipient.message_id)
+    return ok([msg_row(r.message, r.read_at) for r in q.order_by(M.Message.created_at.desc(), M.MessageRecipient.id.desc()).limit(200)])
 
 
 @router.get("/messages/sent")
 def sent(user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.query(M.Message).filter(M.Message.sender_id == user.id, M.Message.sender_deleted_at.is_(None)).order_by(M.Message.id.desc()).limit(200)
+    rows = db.query(M.Message).filter(M.Message.sender_id == user.id, M.Message.sender_deleted_at.is_(None)).order_by(M.Message.created_at.desc(), M.Message.id.desc()).limit(200)
     return ok([msg_row(m) | {"readCount": sum(1 for r in m.recipients if r.read_at)} for m in rows])
 
 
@@ -341,6 +354,9 @@ def worker_month(db: Session, e: M.Employment, month: str, today: date) -> dict 
     mh = monthly_scheduled_hours(weekly)
     partial = e.start_date > start or bool(e.end_date and e.end_date < end)
     result, reason = recognition(p.disability_degree if p else None, mh, paid_days, partial) if c else (RR.NEEDS_REVIEW, "근로계약 정보 없음")
+    if end >= today and result == RR.EXCLUDED and p and p.disability_degree and p.disability_degree.value == "SEVERE":
+        # 진행 중인 달은 유급 근로일수가 아직 다 쌓이지 않았다. 중증의 16일 기준은 월말에 다시 판정한다
+        result, reason = RR.NEEDS_REVIEW, f"진행 중인 달: 유급 근로일수 {paid_days}일 (월말에 16일 기준으로 다시 판정)"
     hw = hourly_wage(c.salary_type, c.salary_amount, weekly) if c else 0
     wage = "확인 필요" if not c or not c.salary_amount else ("충족" if hw >= settings.minimum_wage_hourly else "미달")
     attend_base = s["workdays"] - s["leaveDays"]
@@ -358,7 +374,7 @@ def worker_month(db: Session, e: M.Employment, month: str, today: date) -> dict 
                       "workLogMinutes": w.total_minutes if w and w.first_submitted_at else 0})
     return {
         "employmentId": e.id, "month": month, "inProgress": end >= today,
-        "person": {"name": u.name, "birthDate": p.birth_date.isoformat() if p and p.birth_date else None,
+        "person": {"workerId": u.id, "name": u.name, "birthDate": p.birth_date.isoformat() if p and p.birth_date else None,
                    "disabilityType": p.disability_type.value if p and p.disability_type else None,
                    "disabilityTypeSecondary": p.disability_type_secondary.value if p and p.disability_type_secondary else None,
                    "disabilityDegree": p.disability_degree.value if p and p.disability_degree else None,
@@ -423,7 +439,8 @@ def report_warnings(frm: str = Query(alias="from"), to: str = Query(), user: Cur
         for w in mo["workers"]:
             name, wr = w["person"]["name"], w["warnings"]
             if wr["noDisability"]:
-                items.append({"type": "NO_DISABILITY", "worker": name, "month": mo["month"], "text": "장애정보 미입력", "link": "/admin/workers"})
+                items.append({"type": "NO_DISABILITY", "worker": name, "month": mo["month"],
+                              "text": "장애정보 미입력 · 근로자 본인 또는 담당 매니저가 이력서에 입력해야 합니다", "link": f"/admin/resume/{w['person']['workerId']}"})
             if wr["noContract"]:
                 items.append({"type": "NO_CONTRACT", "worker": name, "month": mo["month"], "text": "근로계약 정보 없음", "link": f"/admin/employments/{w['employmentId']}"})
             for d in wr["missingCheckOut"]:
@@ -498,7 +515,8 @@ def dashboard(all_companies: bool = False, user: CurrentUser = Depends(require(C
     eids = [e.id for e in emps]
     today_recs = {r.employment_id: r for r in db.query(M.AttendanceRecord).filter(M.AttendanceRecord.work_date == today, M.AttendanceRecord.employment_id.in_(eids))}
     people = [{"employmentId": e.id, "workerName": e.worker.name, "companyName": e.company.name,
-               "state": ("퇴근" if today_recs[e.id].check_out_at else "근무 중") if e.id in today_recs and today_recs[e.id].check_in_at else ("휴무" if not is_workday(e.contract, today) else "출근 전"),
+               "state": ("퇴근" if today_recs[e.id].check_out_at else "근무 중") if e.id in today_recs and today_recs[e.id].check_in_at
+               else "휴무" if not is_workday(e.contract, today) else "휴가" if _full_day_leave(db, e.id, today) else "출근 전",
                "status": today_recs[e.id].status.value if e.id in today_recs else None} for e in emps]
     missing = 0
     for e in emps:
@@ -529,5 +547,5 @@ def dashboard(all_companies: bool = False, user: CurrentUser = Depends(require(C
         data |= {"postingsPending": db.query(M.JobPosting).filter(M.JobPosting.status == JobPostingStatus.PENDING_APPROVAL).count(),
                  "resignationsPending": db.query(M.ResignationRequest).filter(M.ResignationRequest.status == ResignationStatus.PENDING).count(),
                  "seekers": db.query(M.WorkerProfile).filter(M.WorkerProfile.job_seeking_status == JobSeekingStatus.SEEKING).count(),
-                 "counselingThisMonth": db.query(M.CounselingReport).filter(M.CounselingReport.deleted_at.is_(None), M.CounselingReport.counseled_at >= datetime(today.year, today.month, 1)).count()}
+                 "counselingThisMonth": db.query(M.CounselingReport).filter(M.CounselingReport.deleted_at.is_(None), M.CounselingReport.counseled_at >= kst_to_utc_naive(today.replace(day=1), time.min)).count()}
     return ok(data)

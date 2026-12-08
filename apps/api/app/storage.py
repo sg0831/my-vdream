@@ -26,6 +26,11 @@ DOCUMENT_TYPES = {
     "xlsx": {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
     "zip": {"application/zip", "application/x-zip-compressed"},
 }
+# 확장자 → 파일 앞부분 시그니처. 선언된 MIME만 믿지 않고 실제 내용도 확인한다
+MAGIC: dict[str, tuple[bytes, ...]] = {
+    "jpg": (b"\xff\xd8\xff",), "jpeg": (b"\xff\xd8\xff",), "png": (b"\x89PNG\r\n\x1a\n",), "pdf": (b"%PDF-",),
+    "docx": (b"PK\x03\x04",), "xlsx": (b"PK\x03\x04",), "zip": (b"PK\x03\x04", b"PK\x05\x06"),
+}
 ALLOWED: dict[FilePurpose, tuple[dict[str, set[str]], int]] = {
     FilePurpose.PROFILE_PHOTO: (IMAGE_TYPES, 5),
     FilePurpose.WORK_LOG_ATTACHMENT: (IMAGE_TYPES | DOCUMENT_TYPES, 10),
@@ -44,6 +49,8 @@ async def save_upload(db: Session, f: UploadFile, purpose: FilePurpose, user_id:
         raise AppError("FILE_TOO_LARGE", f"{mb}MB 이하 파일만 올릴 수 있습니다.")
     if not data:
         raise AppError("FILE_EMPTY", "빈 파일은 올릴 수 없습니다.")
+    if not data.startswith(MAGIC[ext]):
+        raise AppError("FILE_TYPE_NOT_ALLOWED", "파일 내용이 확장자와 맞지 않습니다.")
     return store_file(db, data, name, ext, f.content_type or "", purpose, user_id)
 
 
@@ -61,6 +68,15 @@ def store_file(db: Session, data: bytes, name: str, ext: str, mime_type: str, pu
     db.add(row)
     db.flush()
     return row
+
+
+def delete_file(db: Session, f: M.File) -> None:
+    """files 행과 저장소의 실제 파일을 함께 지운다 (교체·삭제로 더는 참조되지 않는 파일)."""
+    if settings.storage_backend == "s3":
+        s3().delete_object(Bucket=settings.s3_bucket, Key=f.storage_key)
+    else:
+        (Path(settings.upload_dir) / f.storage_key).unlink(missing_ok=True)
+    db.delete(f)
 
 
 def download_url(f: M.File) -> str:

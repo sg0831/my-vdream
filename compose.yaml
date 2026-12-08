@@ -33,6 +33,9 @@ services:
     command: ["sh", "-c", "alembic upgrade head && python -m app.seed && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app"]
     environment:
       DATABASE_URL: mysql+pymysql://myvdream:devpw@mysql:3306/myvdream?charset=utf8mb4
+      # 슈퍼관리자(초기 비데모 시스템관리자). 개발용 값이며 시드(빈 DB 또는 데모 초기화) 때 만든다
+      SEED_ADMIN_LOGIN_ID: admin
+      SEED_ADMIN_PASSWORD: admin1234!
     # 폴더째 연결한다. uv lock, alembic revision 등의 결과가 저장소에 바로 남는다 (가상환경은 이미지의 /opt/venv)
     volumes: [./apps/api:/app]
     ports: ["8000:8000"]

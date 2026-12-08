@@ -2776,6 +2776,7 @@ export interface operations {
         parameters: {
             query: {
                 month: string;
+                employment_id?: number | null;
             };
             header?: {
                 authorization?: string | null;
@@ -3077,6 +3078,7 @@ export interface operations {
         parameters: {
             query?: {
                 mine?: boolean;
+                q?: string | null;
             };
             header?: {
                 authorization?: string | null;
@@ -5480,6 +5482,8 @@ export interface operations {
                 status?: components["schemas"]["WorkLogStatus"] | null;
                 employment_id?: number | null;
                 month?: string | null;
+                date_from?: string | null;
+                date_to?: string | null;
             };
             header?: {
                 authorization?: string | null;

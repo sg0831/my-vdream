@@ -7,7 +7,7 @@ from . import models as M
 from .config import settings
 from .core import hash_pw
 from .db import Base, SessionLocal, engine
-from .domain import is_workday, kst_to_utc_naive, today_kst
+from .domain import is_workday, kst_to_utc_naive, today_kst, utc_naive_to_kst
 from .enums import (
     AnnouncementAudience,
     CareerType,
@@ -64,6 +64,13 @@ TASKS = {
     JF.DESIGN: ["SNS 카드뉴스 제작", "이벤트 배너 시안", "상세페이지 썸네일", "아이콘 세트 정리", "브랜드 템플릿 수정", "뉴스레터 헤더 이미지"],
     JF.CONTENT_WRITING: ["블로그 원고 작성", "상품 설명 문구", "보도자료 초안 교정", "SNS 캡션 작성", "FAQ 문서 정리", "뉴스레터 본문"],
 }
+
+
+def active_on(t: M.Task, day: date) -> bool:
+    """그날 진행 중이던 업무인가: 시작했고, 아직 완료 전이거나 그날 완료했다."""
+    if t.status not in (TS.COMPLETED, TS.IN_PROGRESS) or not t.started_at or utc_naive_to_kst(t.started_at).date() > day:
+        return False
+    return t.status == TS.IN_PROGRESS or utc_naive_to_kst(t.completed_at).date() >= day
 
 
 def clear_all_tables() -> None:
@@ -187,10 +194,10 @@ def reset_and_seed() -> dict:
                        priority=[TaskPriority.NORMAL, TaskPriority.HIGH, TaskPriority.LOW][k % 3], due_date=max(due, e.start_date), status=st_,
                        assigned_by=cm1.id if e.company_id == c1.id else cm2.id)
             if st_ == TS.COMPLETED:
-                t.started_at = kst_to_utc_naive(max(due, e.start_date) - timedelta(days=3), time(10))
+                t.started_at = kst_to_utc_naive(max(due - timedelta(days=12), e.start_date), time(10))
                 t.completed_at = kst_to_utc_naive(max(due, e.start_date), time(16))
-            if st_ == TS.IN_PROGRESS:
-                t.started_at = kst_to_utc_naive(today - timedelta(days=2), time(10))
+            if st_ == TS.IN_PROGRESS:  # 시드 기간 처음부터 진행 중인 업무 (그날부터 업무일지에 기록된다)
+                t.started_at = kst_to_utc_naive(max(start, e.start_date), time(10))
             db.add(t)
             ts.append(t)
         db.flush()
@@ -240,10 +247,17 @@ def reset_and_seed() -> dict:
             if not returned_done and age in (3, 4, 5) and idx in (0, 1):
                 st_, returned_done = WS.RETURNED, True
             total_min = max(60, int((cout - cin).total_seconds() // 60) - c.break_minutes)
-            picks = [ts[int(rnd("t1", idx, d) * 4)], ts[3 + int(rnd("t2", idx, d) * 3)]]
+            # 그날 진행 중이던 업무에만 시간을 적는다: 시작 전(배정됨)이거나 이미 완료된 업무에는 기록하지 않는다
+            active = [t for t in ts if active_on(t, d)]
+            done_soon = [t for t in active if t.status == TS.COMPLETED]
+            main = done_soon[int(rnd("t1", idx, d) * len(done_soon))] if done_soon else active[int(rnd("t1", idx, d) * len(active))]
+            other = next((t for t in active if t is not main), None)
             first = int(total_min * 0.6 // 15 * 15)
-            entries = [M.WorkLogEntry(task_id=picks[0].id, title=picks[0].title, content=f"{picks[0].title} 진행. 분량의 일부를 처리했습니다.", minutes=first, sort_order=0),
-                       M.WorkLogEntry(task_id=picks[1].id, title=picks[1].title, content=f"{picks[1].title} 검토 및 정리.", minutes=total_min - first, sort_order=1)]
+            entries = [M.WorkLogEntry(task_id=main.id, title=main.title, content=f"{main.title} 진행. 분량의 일부를 처리했습니다.", minutes=first, sort_order=0),
+                       M.WorkLogEntry(task_id=other.id if other else None, title=other.title if other else "업무 메일 확인 및 자료 정리",
+                                      content=f"{other.title} 검토 및 정리." if other else "업무 메일을 확인하고 공유 폴더 자료를 정리했습니다.",
+                                      minutes=total_min - first, sort_order=1)]
+            picks = [main]
             sub = kst_to_utc_naive(d, c.work_end_time) - timedelta(minutes=10)
             w = M.WorkLog(employment_id=e.id, company_id=e.company_id, work_date=d, status=st_, summary=f"{picks[0].title} 위주로 작업",
                           issues="특이사항 없음" if r < 0.8 else "작업 가이드 문의 필요", total_minutes=total_min, submitted_at=sub, first_submitted_at=sub,
@@ -264,7 +278,10 @@ def reset_and_seed() -> dict:
             t.total_minutes = sum(en.minutes for en in db.query(M.WorkLogEntry).filter(M.WorkLogEntry.task_id == t.id))
     # pending leaves, resignation
     e0, e3 = emps[0][0], emps[3][0]
-    db.add(M.LeaveRequest(employment_id=e0.id, leave_type=LeaveType.HALF_DAY_PM, start_date=today + timedelta(days=5), end_date=today + timedelta(days=5),
+    half_day = today + timedelta(days=5)
+    while not is_workday(e0.contract, half_day):  # 반차는 계약상 근무일에만 신청할 수 있다
+        half_day += timedelta(days=1)
+    db.add(M.LeaveRequest(employment_id=e0.id, leave_type=LeaveType.HALF_DAY_PM, start_date=half_day, end_date=half_day,
                           days=Decimal("0.5"), reason="병원 정기 검진"))
     db.add(M.LeaveRequest(employment_id=emps[1][0].id, leave_type=LeaveType.ANNUAL, start_date=today + timedelta(days=8), end_date=today + timedelta(days=9),
                           days=Decimal(2), reason="가족 행사"))

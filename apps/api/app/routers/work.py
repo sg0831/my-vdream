@@ -46,7 +46,8 @@ from ..enums import WorkLogStatus as WS
 from ..labels import ko
 from ..ratelimit import limiter
 from ..schemas import In
-from ..storage import download_url, save_upload, verify_sig
+from ..storage import delete_file, download_url, save_upload, verify_sig
+from ..validation import required_text
 
 router = APIRouter()
 
@@ -174,9 +175,9 @@ def att_reason(rid: int, body: ReasonsIn, user: CurrentUser = Depends(require(WK
     if r.work_date != today_kst():
         raise AppError("PAST_RECORD", "사유는 당일에만 입력할 수 있습니다.")
     if "late_reason" in body.model_fields_set:  # 보낸 항목만 바꾼다 (다른 사유를 지우지 않는다)
-        r.worker_late_reason = body.late_reason
+        r.worker_late_reason = (body.late_reason or "").strip() or None
     if "early_leave_reason" in body.model_fields_set:
-        r.worker_early_leave_reason = body.early_leave_reason
+        r.worker_early_leave_reason = (body.early_leave_reason or "").strip() or None
     db.commit()
     return ok(att_out(r))
 
@@ -301,7 +302,7 @@ def export_scope_name(db: Session, user: CurrentUser) -> str:
 
 
 @router.get("/attendance/export.xlsx")
-def attendance_xlsx(month: str, user: CurrentUser = Depends(require(CM, VM)), db: Session = Depends(get_db)):
+def attendance_xlsx(month: str, employment_id: int | None = None, user: CurrentUser = Depends(require(CM, VM)), db: Session = Depends(get_db)):
     from openpyxl import Workbook
     wb = Workbook()
     ws1, ws2 = wb.active, wb.create_sheet("월 집계")
@@ -309,7 +310,7 @@ def attendance_xlsx(month: str, user: CurrentUser = Depends(require(CM, VM)), db
     ws1.append(["근로자", "기업", "날짜", "근무일", "상태", "출근", "퇴근", "지각(분)", "조퇴(분)", "정정 사유"])
     ws2.append(["근로자", "기업", "근무일수", "출근일", "지각", "조퇴", "결근", "휴가일수"])
     start, end = month_range(month)
-    for e in scoped_emps(db, user):
+    for e in scoped_emps(db, user, employment_id):
         if e.start_date > end or (e.end_date and e.end_date < start):
             continue
         days, s = month_days(db, e, month)
@@ -366,6 +367,13 @@ def request_leave(body: LeaveIn, user: CurrentUser = Depends(require(WK)), db: S
     end = body.start_date if half else body.end_date
     if end < body.start_date:
         raise AppError("INVALID_RANGE", "종료일이 시작일보다 빠릅니다.")
+    if half:  # 반차는 오늘 이후의 계약상 근무일에만 쓸 수 있다
+        if body.start_date < today_kst():
+            raise AppError("PAST_DATE", "지난 날짜에는 반차를 신청할 수 없습니다.")
+        if not is_workday(e.contract, body.start_date):
+            raise AppError("NO_WORKDAY", "근무일이 아닌 날에는 반차를 신청할 수 없습니다.")
+    if e.end_date and end > e.end_date:
+        raise AppError("INVALID_RANGE", "퇴사일 이후 날짜는 신청할 수 없습니다.")
     days = Decimal("0.5") if half else Decimal(sum(1 for i in range((end - body.start_date).days + 1) if is_workday(e.contract, body.start_date + timedelta(i))))
     if days == 0:
         raise AppError("NO_WORKDAY", "선택한 기간에 근무일이 없습니다.")
@@ -379,7 +387,8 @@ def request_leave(body: LeaveIn, user: CurrentUser = Depends(require(WK)), db: S
         bal = leave_balance(db, e, body.start_date.year)
         if bal["remaining"] - bal["pending"] < float(days):  # 승인 대기 중인 신청도 잔여에서 뺀다
             raise AppError("INSUFFICIENT_LEAVE", "잔여 연차가 부족합니다. 승인 대기 중인 신청도 포함해 계산합니다.")
-    lv = M.LeaveRequest(employment_id=e.id, leave_type=body.leave_type, start_date=body.start_date, end_date=end, days=days, reason=body.reason)
+    lv = M.LeaveRequest(employment_id=e.id, leave_type=body.leave_type, start_date=body.start_date, end_date=end, days=days,
+                        reason=(body.reason or "").strip() or None)
     db.add(lv)
     notify(db, company_cm_ids(db, e.company_id), "LEAVE_REQUESTED", "휴가 신청", f"{user.name} {body.start_date}~{end} ({days}일)", "/admin/leaves")
     db.commit()
@@ -418,12 +427,21 @@ def _get_leave(db: Session, lid: int, user: CurrentUser, status: LS) -> M.LeaveR
     return lv
 
 
+def _sync_leave_to_attendance(db: Session, lv: M.LeaveRequest) -> None:
+    """이미 출근 기록이 있는 날에 휴가가 승인되면 그 기록에도 반영한다 (출근 때만 반영하면 늦게 승인된 반차가 빠진다)."""
+    half = {LeaveType.HALF_DAY_AM: HalfDayType.AM, LeaveType.HALF_DAY_PM: HalfDayType.PM}.get(lv.leave_type)
+    for rec in db.query(M.AttendanceRecord).filter(M.AttendanceRecord.employment_id == lv.employment_id,
+                                                   M.AttendanceRecord.work_date.between(lv.start_date, lv.end_date)):
+        rec.leave_request_id, rec.half_day_type = lv.id, half
+
+
 @router.post("/leaves/{lid}/approve")
 def approve_leave(lid: int, user: CurrentUser = Depends(require(CM)), db: Session = Depends(get_db)):
     lv = _get_leave(db, lid, user, LS.PENDING)
     if lv.leave_type in DEDUCTED_LEAVE_TYPES and leave_balance(db, lv.employment, lv.start_date.year)["remaining"] < float(lv.days):
         raise AppError("INSUFFICIENT_LEAVE", "잔여 연차가 부족해 승인할 수 없습니다.")
     lv.status, lv.reviewed_by, lv.reviewed_at = LS.APPROVED, user.id, utcnow()
+    _sync_leave_to_attendance(db, lv)
     notify(db, [lv.employment.worker_id], "LEAVE_APPROVED", "휴가 승인", f"{lv.start_date}~{lv.end_date} 휴가가 승인되었습니다.", "/m/more/leaves")
     db.commit()
     return ok(leave_out(lv))
@@ -434,8 +452,9 @@ def reject_leave(lid: int, body: ReviewIn, user: CurrentUser = Depends(require(C
     if not (body.note or "").strip():
         raise AppError("NOTE_REQUIRED", "반려 사유를 적어 주세요.")
     lv = _get_leave(db, lid, user, LS.PENDING)
-    lv.status, lv.reviewed_by, lv.reviewed_at, lv.review_note = LS.REJECTED, user.id, utcnow(), body.note
-    notify(db, [lv.employment.worker_id], "LEAVE_REJECTED", "휴가 반려", body.note or "", "/m/more/leaves")
+    note = body.note.strip()
+    lv.status, lv.reviewed_by, lv.reviewed_at, lv.review_note = LS.REJECTED, user.id, utcnow(), note
+    notify(db, [lv.employment.worker_id], "LEAVE_REJECTED", "휴가 반려", note, "/m/more/leaves")
     db.commit()
     return ok(leave_out(lv))
 
@@ -443,10 +462,11 @@ def reject_leave(lid: int, body: ReviewIn, user: CurrentUser = Depends(require(C
 @router.post("/leaves/{lid}/cancel")
 def cancel_leave(lid: int, body: ReviewIn, user: CurrentUser = Depends(require(CM)), db: Session = Depends(get_db)):
     lv = _get_leave(db, lid, user, LS.APPROVED)
-    lv.status, lv.review_note = LS.CANCELLED, body.note
+    note = required_text(body.note, "승인 취소 사유")
+    lv.status, lv.review_note = LS.CANCELLED, note
     for rec in db.query(M.AttendanceRecord).filter_by(leave_request_id=lv.id):  # 근태 반영 해제 (LEAV-005)
         rec.half_day_type, rec.leave_request_id = None, None
-    notify(db, [lv.employment.worker_id], "LEAVE_CANCELLED", "휴가 취소", body.note or "", "/m/more/leaves")
+    notify(db, [lv.employment.worker_id], "LEAVE_CANCELLED", "휴가 승인 취소", f"{lv.start_date}~{lv.end_date}: {note}", "/m/more/leaves")
     db.commit()
     return ok(leave_out(lv))
 
@@ -544,13 +564,21 @@ class TaskIn(In):
     due_date: date | None = None
 
 
+def _check_task(body: TaskIn, e: M.Employment, old_due: date | None = None) -> None:
+    body.title = required_text(body.title, "업무 제목")
+    if body.due_date and body.due_date != old_due:  # 기존 기한을 그대로 두는 수정은 막지 않는다
+        if body.due_date < max(e.start_date, today_kst()):
+            raise AppError("INVALID_DUE_DATE", "기한은 오늘과 출근 시작일 이후로 정해 주세요.")
+        if e.end_date and body.due_date > e.end_date:
+            raise AppError("INVALID_DUE_DATE", "기한은 퇴사일 이전이어야 합니다.")
+
+
 @router.post("/tasks")
 def create_task(body: TaskIn, user: CurrentUser = Depends(require(CM)), db: Session = Depends(get_db)):
     e = db.get(M.Employment, body.employment_id)
     if not e or e.company_id != user.company_id or not is_open_employment(e, today_kst()):
         raise AppError("INVALID_EMPLOYMENT", "배정할 수 없는 근로자입니다.")
-    if body.due_date and body.due_date < e.start_date:
-        raise AppError("DUE_BEFORE_START", "기한은 출근 시작일 이후여야 합니다.")
+    _check_task(body, e)
     t = M.Task(**body.model_dump(), company_id=e.company_id, assigned_by=user.id)
     db.add(t)
     db.flush()
@@ -564,6 +592,9 @@ def update_task(tid: int, body: TaskIn, user: CurrentUser = Depends(require(CM))
     t = get_task(db, tid, user)
     if t.status in (TS.COMPLETED, TS.CANCELLED):
         raise AppError("TASK_CLOSED", "완료되거나 취소된 업무는 수정할 수 없습니다.")
+    if body.employment_id != t.employment_id:
+        raise AppError("VALIDATION_ERROR", "업무의 담당 근로자는 바꿀 수 없습니다.")
+    _check_task(body, t.employment, t.due_date)
     t.title, t.description, t.priority, t.due_date = body.title, body.description, body.priority, body.due_date
     notify(db, [t.employment.worker_id], "TASK_UPDATED", "업무 변경", t.title, f"/m/tasks/{t.id}")
     db.commit()
@@ -591,7 +622,7 @@ def complete_task(tid: int, body: NoteIn, user: CurrentUser = Depends(require(WK
     t = get_task(db, tid, user)
     ensure_working(t)
     _move(t, TS.COMPLETED, user)
-    t.completed_at, t.completion_note = utcnow(), body.note
+    t.completed_at, t.completion_note = utcnow(), (body.note or "").strip() or None
     notify(db, company_cm_ids(db, t.company_id), "TASK_COMPLETED", "업무 완료", f"{user.name} · {t.title}", f"/admin/tasks/{t.id}")
     db.commit()
     return ok(task_out(t))
@@ -603,8 +634,8 @@ def cancel_task(tid: int, body: NoteIn, user: CurrentUser = Depends(require(CM))
     if not (body.note or "").strip():
         raise AppError("NOTE_REQUIRED", "취소 사유를 적어 주세요.")
     _move(t, TS.CANCELLED, user)
-    t.cancel_reason = body.note
-    notify(db, [t.employment.worker_id], "TASK_CANCELLED", "업무 취소", t.title, f"/m/tasks/{t.id}")
+    t.cancel_reason = body.note.strip()
+    notify(db, [t.employment.worker_id], "TASK_CANCELLED", "업무 취소", f"{t.title}: {t.cancel_reason}", f"/m/tasks/{t.id}")
     db.commit()
     return ok(task_out(t))
 
@@ -621,7 +652,9 @@ def reopen_task(tid: int, body: NoteIn, user: CurrentUser = Depends(require(CM, 
     _move(t, TS.IN_PROGRESS, user)
     t.completed_at = None  # 되돌린 업무는 완료 집계에서 뺀다
     if user.role == CM:
-        notify(db, [t.employment.worker_id], "TASK_REOPENED", "업무 재오픈", f"{t.title}: {body.note or ''}", f"/m/tasks/{t.id}")
+        notify(db, [t.employment.worker_id], "TASK_REOPENED", "업무 재오픈", f"{t.title}: {body.note.strip()}", f"/m/tasks/{t.id}")
+    else:  # 근로자가 완료를 되돌리면 완료 알림을 받은 담당자도 알아야 한다
+        notify(db, company_cm_ids(db, t.company_id), "TASK_REOPENED", "업무 완료 취소", f"{user.name} · {t.title}", f"/admin/tasks/{t.id}")
     db.commit()
     return ok(task_out(t))
 
@@ -757,7 +790,14 @@ def delete_log_file(d: date, fid: int, user: CurrentUser = Depends(require(WK)),
     e, w = _my_log(db, user, d, False)
     if not w or w.status == WS.CONFIRMED:
         raise AppError("WORK_LOG_ALREADY_CONFIRMED", "삭제할 수 없습니다.")
-    w.files = [lf for lf in w.files if lf.file_id != fid]
+    link = next((lf for lf in w.files if lf.file_id == fid), None)
+    if not link:
+        raise not_found("첨부 파일")
+    w.files.remove(link)
+    db.flush()
+    f = db.get(M.File, fid)
+    if f and not db.query(M.WorkLogFile).filter_by(file_id=fid).first():
+        delete_file(db, f)
     db.commit()
     return ok(wl_out(w))
 
@@ -773,6 +813,7 @@ def get_log(db: Session, wid: int, user: CurrentUser) -> M.WorkLog:
 
 @router.get("/work-logs")
 def list_logs(status: WS | None = None, employment_id: int | None = None, month: str | None = None,
+              date_from: date | None = None, date_to: date | None = None,
               user: CurrentUser = Depends(require(CM, VM)), db: Session = Depends(get_db)):
     q = db.query(M.WorkLog).filter(M.WorkLog.status != WS.DRAFT)
     if user.role == CM:
@@ -783,6 +824,12 @@ def list_logs(status: WS | None = None, employment_id: int | None = None, month:
         q = q.filter(M.WorkLog.employment_id == employment_id)
     if month:
         q = q.filter(M.WorkLog.work_date.between(*month_range(month)))
+    if date_from and date_to and date_to < date_from:
+        raise AppError("INVALID_RANGE", "종료일이 시작일보다 빠릅니다.")
+    if date_from:
+        q = q.filter(M.WorkLog.work_date >= date_from)
+    if date_to:
+        q = q.filter(M.WorkLog.work_date <= date_to)
     return ok([ser(w, workerName=w.employment.worker.name, companyName=w.employment.company.name, entryCount=len(w.entries))
                for w in q.order_by(M.WorkLog.work_date.desc(), M.WorkLog.id.desc()).limit(300)])
 
@@ -790,12 +837,12 @@ def list_logs(status: WS | None = None, employment_id: int | None = None, month:
 @router.get("/work-logs/missing")
 def missing_logs(month: str, user: CurrentUser = Depends(require(CM, VM)), db: Session = Depends(get_db)):
     start, end = month_range(month)
-    out = []
+    out, today = [], today_kst()
     for e in scoped_emps(db, user):
         atts = db.query(M.AttendanceRecord).filter(M.AttendanceRecord.employment_id == e.id, M.AttendanceRecord.work_date.between(start, end),
                                                    M.AttendanceRecord.check_in_at.isnot(None)).all()
         done = {w.work_date for w in db.query(M.WorkLog).filter(M.WorkLog.employment_id == e.id, M.WorkLog.first_submitted_at.isnot(None))}
-        miss = sorted(r.work_date.isoformat() for r in atts if r.work_date not in done)
+        miss = sorted(r.work_date.isoformat() for r in atts if r.work_date not in done and r.work_date < today)  # 오늘은 아직 쓸 수 있다
         if miss:
             out.append({"employmentId": e.id, "workerName": e.worker.name, "companyName": e.company.name, "dates": miss})
     return ok(out)
@@ -871,7 +918,7 @@ def _review(db: Session, wid: int, user: CurrentUser, to: WS, comment: str | Non
 
 @router.post("/work-logs/{wid}/confirm")
 def confirm_log(wid: int, body: CommentIn, user: CurrentUser = Depends(require(CM)), db: Session = Depends(get_db)):
-    w = _review(db, wid, user, WS.CONFIRMED, body.comment, {WS.SUBMITTED})
+    w = _review(db, wid, user, WS.CONFIRMED, (body.comment or "").strip() or None, {WS.SUBMITTED})
     notify(db, [w.employment.worker_id], "WORK_LOG_CONFIRMED", "업무일지 확인", f"{w.work_date} 업무일지가 확인되었습니다.", f"/m/log?date={w.work_date}")
     db.commit()
     return ok(wl_out(w))
@@ -879,10 +926,11 @@ def confirm_log(wid: int, body: CommentIn, user: CurrentUser = Depends(require(C
 
 @router.post("/work-logs/{wid}/return")
 def return_log(wid: int, body: CommentIn, user: CurrentUser = Depends(require(CM)), db: Session = Depends(get_db)):
-    if not body.comment:
+    comment = (body.comment or "").strip()
+    if not comment:
         raise AppError("COMMENT_REQUIRED", "보완 요청 사유를 적어 주세요.")
-    w = _review(db, wid, user, WS.RETURNED, body.comment, {WS.SUBMITTED})
-    notify(db, [w.employment.worker_id], "WORK_LOG_RETURNED", "업무일지 보완 요청", f"{w.work_date}: {body.comment}", f"/m/log?date={w.work_date}")
+    w = _review(db, wid, user, WS.RETURNED, comment, {WS.SUBMITTED})
+    notify(db, [w.employment.worker_id], "WORK_LOG_RETURNED", "업무일지 보완 요청", f"{w.work_date}: {comment}", f"/m/log?date={w.work_date}")
     db.commit()
     return ok(wl_out(w))
 
@@ -908,7 +956,7 @@ def file_url(fid: int, user: CurrentUser = Depends(require(WK, CM, VM)), db: Ses
         from .hiring import can_view_resume
         if not can_view_resume(db, user, owner.user_id):
             raise forbidden()
-    elif user.role == WK and f.uploaded_by != user.id:
+    elif f.uploaded_by != user.id:  # 어디에도 연결되지 않은 파일은 올린 사람만 받을 수 있다
         raise forbidden()
     return ok({"url": download_url(f), "name": f.original_name})
 

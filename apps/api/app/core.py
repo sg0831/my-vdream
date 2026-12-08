@@ -131,4 +131,10 @@ def company_manager_ids(db: Session, company_id: int) -> list[int]:
 
 
 def company_cm_ids(db: Session, company_id: int) -> list[int]:
-    return [u.id for u in db.query(M.User).filter(M.User.company_id == company_id, M.User.role == CM, M.User.deleted_at.is_(None))]
+    return [u.id for u in db.query(M.User).filter(M.User.company_id == company_id, M.User.role == CM, M.User.status == UserStatus.ACTIVE,
+                                                  M.User.deleted_at.is_(None))]
+
+
+def is_super_admin(u: M.User) -> bool:
+    """슈퍼관리자: 시드가 만든 초기(비데모) 시스템관리자 한 명뿐이다 (SEED_ADMIN_LOGIN_ID, 아이디는 유일하다)."""
+    return bool(settings.seed_admin_login_id) and u.role == SA and not u.is_demo and u.login_id == settings.seed_admin_login_id

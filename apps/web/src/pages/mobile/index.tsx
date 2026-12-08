@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Outlet, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   Alert, AppBar, BottomNavigation, BottomNavigationAction, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, Dialog, DialogActions,
@@ -12,7 +12,7 @@ import MenuIcon from '@mui/icons-material/Menu'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import { api, del, errMsg, get, openFile, post, put } from '../../api'
 import { useAuth } from '../../auth'
-import { daysKo, hm, kst, L, lb, lbIn, type LabelScope, ym, ymd } from '../../labels'
+import { daysKo, hm, kst, L, lb, lbIn, type LabelScope, WEEK, WEEK_KO, ym, ymd } from '../../labels'
 import type { LeaveIn } from '../../api-types'
 import { MessageCompose, MessageDetail, MessagesPage, NoticesPage, NotificationsPage } from '../../shared'
 import { BackLink, Empty, Loading, PageTitle, PhoneFrame, RoleSwitcher, Section, Status, StatusChip, ThemeToggle, UnreadBadges, useAct, useQ } from '../../ui'
@@ -77,8 +77,8 @@ function Home() {
             <Typography sx={{ mt: 1 }} role="note">출근 {kst(rec.checkInAt, false)}{rec.checkOutAt ? ` · 퇴근 ${kst(rec.checkOutAt, false)}` : ''} · <StatusChip value={rec.status} /></Typography>
           )}
           {/* 출퇴근 직후 대화상자를 닫았어도 당일에는 사유를 남길 수 있다 */}
-          {rec?.lateMinutes > 0 && !rec.workerLateReason && <Button size="small" onClick={() => setReason('late')}>지각 사유 남기기</Button>}
-          {rec?.earlyLeaveMinutes > 0 && !rec.workerEarlyLeaveReason && <Button size="small" onClick={() => setReason('early')}>조퇴 사유 남기기</Button>}
+          {rec?.lateMinutes > 0 && <Button size="small" onClick={() => setReason('late')}>{rec.workerLateReason ? '지각 사유 수정' : '지각 사유 남기기'}</Button>}
+          {rec?.earlyLeaveMinutes > 0 && <Button size="small" onClick={() => setReason('early')}>{rec.workerEarlyLeaveReason ? '조퇴 사유 수정' : '조퇴 사유 남기기'}</Button>}
           <Status msg={a.msg} />
           <Section title="오늘 할 일" action={<Button onClick={() => nav('/m/tasks')}>전체 보기</Button>}>
             {d.todoTasks.length ? d.todoTasks.slice(0, 3).map((t: any) => (
@@ -102,21 +102,30 @@ function Home() {
         </>
       )}
       {ann.data?.[0] && <Section title="공지"><Button onClick={() => nav('/m/more/notices')} sx={{ p: 0, textAlign: 'left' }}>{ann.data[0].title}</Button></Section>}
-      <ReasonDialog kind={reason} recordId={rec?.id} onClose={() => setReason(null)} />
+      <ReasonDialog kind={reason} recordId={rec?.id} initial={(reason === 'late' ? rec?.workerLateReason : rec?.workerEarlyLeaveReason) ?? ''} onClose={() => setReason(null)} />
     </Box>
   )
 }
 
-function ReasonDialog({ kind, recordId, onClose }: { kind: 'late' | 'early' | null; recordId?: number; onClose: () => void }) {
+function ReasonDialog({ kind, recordId, initial, onClose }: { kind: 'late' | 'early' | null; recordId?: number; initial: string; onClose: () => void }) {
   const [v, setV] = useState('')
   const a = useAct()
+  // 열 때마다 저장된 사유를 채워 넣어 이미 남긴 사유도 고칠 수 있게 한다 (ATTD-007)
+  useEffect(() => { if (kind) { setV(initial); a.setMsg(null) } }, [kind])  // eslint-disable-line
+  const save = async () => {
+    const r = await a.run(() => api.patch(`/attendance/${recordId}/reason`, kind === 'late' ? { lateReason: v.trim() } : { earlyLeaveReason: v.trim() }))
+    if (r !== undefined) onClose()  // 실패하면 닫지 않고 오류를 보여 준다
+  }
   return (
     <Dialog open={!!kind} onClose={onClose} fullWidth>
       <DialogTitle>{kind === 'late' ? '지각 사유' : '조퇴 사유'}를 남길 수 있어요</DialogTitle>
-      <DialogContent><TextField autoFocus fullWidth multiline label="사유" value={v} onChange={(e) => setV(e.target.value)} sx={{ mt: 1 }} /></DialogContent>
+      <DialogContent>
+        <TextField autoFocus fullWidth multiline label="사유" value={v} onChange={(e) => setV(e.target.value)} sx={{ mt: 1 }} />
+        <Status msg={a.msg} />
+      </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>나중에</Button>
-        <Button variant="contained" disabled={!v.trim()} onClick={async () => { await a.run(() => api.patch(`/attendance/${recordId}/reason`, kind === 'late' ? { lateReason: v } : { earlyLeaveReason: v })); setV(''); onClose() }}>저장</Button>
+        <Button variant="contained" disabled={!v.trim() || a.busy} onClick={save}>저장</Button>
       </DialogActions>
     </Dialog>
   )
@@ -200,35 +209,80 @@ function TaskDetail() {
 }
 
 type Entry = { taskId: number | null; title: string; content: string; minutes: number }
+// 서버 storage.ALLOWED[WORK_LOG_ATTACHMENT] 와 같은 목록
+const LOG_FILE_ACCEPT = '.pdf,.jpg,.jpeg,.png,.docx,.xlsx,.zip'
+
+/** 월별 업무일지 달력 (WLOG-008). 월요일부터 시작하는 7칸 격자 */
+function LogCalendar({ days, selected, onPick }: { days: any[]; selected: string; onPick: (d: string) => void }) {
+  if (!days.length) return null
+  const lead = (new Date(`${days[0].date}T00:00:00`).getDay() + 6) % 7
+  const today = ymd()
+  return (
+    <Box role="grid" aria-label="월별 업무일지 달력" sx={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 0.5 }}>
+      {WEEK.map((w) => <Typography key={w} role="columnheader" variant="body2" align="center" color="text.secondary">{WEEK_KO[w]}</Typography>)}
+      {Array.from({ length: lead }, (_, i) => <Box key={`b${i}`} />)}
+      {days.map((d) => {
+        const label = d.status ? lb(d.status) : d.attended ? '미작성' : ''
+        const future = d.date > today
+        return (
+          <Button key={d.date} role="gridcell" disabled={future} onClick={() => onPick(d.date)} aria-pressed={d.date === selected}
+            aria-label={`${Number(d.date.slice(8))}일${label ? `, ${label}` : ''}${d.totalMinutes ? `, ${hm(d.totalMinutes)}` : ''}`}
+            variant={d.date === selected ? 'contained' : 'text'}
+            sx={{ minWidth: 0, p: 0.5, flexDirection: 'column', minHeight: 48, lineHeight: 1.2, border: 1, borderColor: d.date === today ? 'primary.main' : 'divider' }}>
+            <span>{Number(d.date.slice(8))}</span>
+            <Typography component="span" variant="caption" sx={{ fontSize: 10, color: d.date === selected ? 'inherit' : d.status === 'RETURNED' ? 'error.main' : d.status ? 'success.main' : 'warning.main' }}>
+              {d.status ? lb(d.status).slice(0, 2) : d.attended ? '미작성' : ''}
+            </Typography>
+          </Button>
+        )
+      })}
+    </Box>
+  )
+}
 
 function WorkLog() {
-  const sp = new URLSearchParams(useLocation().search)
-  const [date, setDate] = useState(sp.get('date') ?? ymd())
-  const [month, setMonth] = useState(ym())
+  const search = useLocation().search
+  const sp = new URLSearchParams(search)
+  const [date, setDateRaw] = useState(sp.get('date') ?? ymd())
+  const [month, setMonth] = useState((sp.get('date') ?? ymd()).slice(0, 7))
   const q = useQ<any>(['worklog', date], `/work-logs/me/${date}`, undefined, { retry: false })
   const cal = useQ<any[]>(['worklog-cal', month], '/work-logs/me', { month })
   const a = useAct()
-  const [summary, setSummary] = useState('')
-  const [issues, setIssues] = useState('')
-  const [entries, setEntries] = useState<Entry[]>([])
+  const [summary, setSummaryRaw] = useState('')
+  const [issues, setIssuesRaw] = useState('')
+  const [entries, setEntriesRaw] = useState<Entry[]>([])
+  // 저장하지 않은 입력이 있으면 파일 첨부·삭제 뒤 다시 불러와도 지우지 않는다
+  const dirty = useRef(false)
+  const setSummary = (v: string) => { dirty.current = true; setSummaryRaw(v) }
+  const setIssues = (v: string) => { dirty.current = true; setIssuesRaw(v) }
+  const setEntries = (v: Entry[] | ((es: Entry[]) => Entry[])) => { dirty.current = true; setEntriesRaw(v) }
+  const setDate = (d: string) => { if (!d) return; dirty.current = false; setDateRaw(d); setMonth(d.slice(0, 7)) }
+  // 알림·업무 화면에서 ?date= 로 들어오면 마운트 뒤에도 그 날짜로 바꾼다
+  useEffect(() => { const d = new URLSearchParams(search).get('date'); if (d && d !== date) setDate(d) }, [search])  // eslint-disable-line
   const log = q.data?.log
   const tasks: any[] = q.data?.tasks ?? []
   useEffect(() => {
-    if (!q.data) return
-    setSummary(log?.summary ?? ''); setIssues(log?.issues ?? '')
+    if (!q.data || dirty.current) return
+    setSummaryRaw(log?.summary ?? ''); setIssuesRaw(log?.issues ?? '')
     const base: Entry[] = log?.entries?.map((e: any) => ({ taskId: e.taskId, title: e.title, content: e.content, minutes: e.minutes })) ?? []
     const pre = Number(sp.get('task'))
     if (pre && !base.some((e) => e.taskId === pre)) {
       const t = tasks.find((x) => x.id === pre)
       if (t) base.push({ taskId: t.id, title: t.title, content: '', minutes: 60 })
     }
-    setEntries(base)
+    setEntriesRaw(base)
   }, [q.data])  // eslint-disable-line
   const locked = log?.status === 'CONFIRMED'
   const total = entries.reduce((s, e) => s + (e.minutes || 0), 0)
-  const save = () => a.run(() => put(`/work-logs/me/${date}`, { summary, issues, entries }), '임시저장했습니다.')
+  const save = async () => {
+    const r = await a.run(() => put(`/work-logs/me/${date}`, { summary, issues, entries }), '임시저장했습니다.')
+    if (r !== undefined) dirty.current = false
+    return r
+  }
   const submit = async () => { if (await save() !== undefined) await a.run(() => post(`/work-logs/me/${date}/submit`), '업무일지를 제출했습니다. 담당자에게 알렸어요.') }
-  const upload = async (f: File | undefined) => {
+  const upload = async (input: HTMLInputElement) => {
+    const f = input.files?.[0]
+    input.value = ''  // 같은 파일을 다시 고를 수 있게 비운다
     if (!f) return
     const fd = new FormData(); fd.append('file', f)
     await a.run(() => api.post(`/work-logs/me/${date}/files`, fd), '파일을 첨부했습니다.')
@@ -237,7 +291,7 @@ function WorkLog() {
   return (
     <Box>
       <PageTitle>업무일지</PageTitle>
-      <TextField type="date" label="날짜" value={date} onChange={(e) => setDate(e.target.value)} InputLabelProps={{ shrink: true }} sx={{ mb: 2 }} fullWidth />
+      <TextField type="date" label="날짜" value={date} onChange={(e) => setDate(e.target.value)} InputLabelProps={{ shrink: true }} inputProps={{ max: ymd() }} sx={{ mb: 2 }} fullWidth />
       {q.error ? <Alert severity="info">{errMsg(q.error)}</Alert> : <Loading q={q} />}
       {q.data && (
         <>
@@ -273,7 +327,8 @@ function WorkLog() {
                 {!locked && <IconButton aria-label={`${f.name} 삭제`} onClick={() => a.run(() => del(`/work-logs/me/${date}/files/${f.id}`))}><DeleteOutlineIcon /></IconButton>}
               </Stack>
             ))}
-            {!locked && <Button component="label" variant="outlined">파일 첨부<input hidden type="file" onChange={(e) => upload(e.target.files?.[0])} /></Button>}
+            {!locked && <Button component="label" variant="outlined" disabled={a.busy}>파일 첨부<input hidden type="file" accept={LOG_FILE_ACCEPT} onChange={(e) => upload(e.target)} /></Button>}
+            <Typography variant="body2" color="text.secondary">PDF·JPG·PNG·DOCX·XLSX·ZIP, 10MB 이하</Typography>
           </Section>
           {!locked && (
             <Stack spacing={1.5} sx={{ mb: 2 }}>
@@ -287,14 +342,9 @@ function WorkLog() {
         </>
       )}
       <Section title="월별 기록">
-        <TextField type="month" label="월" value={month} onChange={(e) => setMonth(e.target.value)} InputLabelProps={{ shrink: true }} sx={{ mb: 1 }} />
-        <List dense>
-          {cal.data?.filter((d) => d.attended || d.status).map((d) => (
-            <ListItemButton key={d.date} onClick={() => setDate(d.date)} selected={d.date === date}>
-              <ListItemText primary={<Stack direction="row" spacing={1} alignItems="center"><span>{d.date.slice(5)}</span>{d.status ? <StatusChip value={d.status} /> : <Chip size="small" label="미작성" />}</Stack>} secondary={d.totalMinutes ? hm(d.totalMinutes) : undefined} />
-            </ListItemButton>
-          ))}
-        </List>
+        <TextField type="month" label="월" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} InputLabelProps={{ shrink: true }} sx={{ mb: 1 }} />
+        <Loading q={cal} />
+        <LogCalendar days={cal.data ?? []} selected={date} onPick={setDate} />
       </Section>
     </Box>
   )
@@ -436,7 +486,9 @@ function PhotoField({ workerId, fileId }: { workerId: number; fileId?: number | 
   const a = useAct()
   const [src, setSrc] = useState<string | null>(null)
   useEffect(() => { if (fileId) get<{ url: string }>(`/files/${fileId}/url`).then((r) => setSrc(r.url)).catch(() => setSrc(null)) }, [fileId])
-  const upload = (f?: File) => {
+  const upload = (input: HTMLInputElement) => {
+    const f = input.files?.[0]
+    input.value = ''  // 같은 파일을 다시 골라도 올라가게 비운다
     if (!f) return
     const fd = new FormData(); fd.append('file', f)
     a.run(() => api.post(`/resumes/${workerId}/photo`, fd), '증명사진을 올렸습니다.')
@@ -447,7 +499,7 @@ function PhotoField({ workerId, fileId }: { workerId: number; fileId?: number | 
         {src ? <img src={src} alt="증명사진" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Typography variant="body2" sx={{ p: 1 }}>사진 없음</Typography>}
       </Box>
       <Box>
-        <Button component="label" variant="outlined">증명사진 선택<input hidden type="file" accept="image/jpeg,image/png" onChange={(e) => upload(e.target.files?.[0])} /></Button>
+        <Button component="label" variant="outlined">증명사진 선택<input hidden type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" onChange={(e) => upload(e.target)} /></Button>
         <Typography variant="body2" color="text.secondary">JPG·PNG, 5MB 이하</Typography>
         <Status msg={a.msg} />
       </Box>
@@ -460,15 +512,19 @@ function Resume() {
   const q = useQ<any>(['resume', me!.id], `/resumes/${me!.id}`)
   const a = useAct()
   const seeking = q.data?.profile?.jobSeekingStatus === 'SEEKING'
+  // 재직 중(출근 예정 포함)이면 서버가 구직 등록을 막으므로 버튼 대신 안내를 보여 준다
+  const employed = (q.data?.employmentHistory ?? []).some((h: any) => ['ACTIVE', 'PENDING'].includes(h.status))
   return (
     <Box>
       <BackLink />
       <PageTitle>이력서</PageTitle>
       <Section title="구직 등록">
         <Typography sx={{ mb: 1 }}>현재 상태: <StatusChip value={q.data?.profile?.jobSeekingStatus} /></Typography>
-        <Button variant={seeking ? 'outlined' : 'contained'} onClick={() => a.run(() => post(`/resumes/${me!.id}/job-seeking`, { seeking: !seeking }), seeking ? '구직 등록을 해제했습니다.' : '구직 등록했습니다. 브이드림 매니저에게 알렸어요.').then(reload)}>
-          {seeking ? '구직 등록 해제' : '구직 등록하기'}
-        </Button>
+        {employed && !seeking ? <Alert severity="info">재직 중에는 구직 등록을 할 수 없습니다.</Alert> : (
+          <Button variant={seeking ? 'outlined' : 'contained'} disabled={a.busy || !q.data} onClick={() => a.run(() => post(`/resumes/${me!.id}/job-seeking`, { seeking: !seeking }), seeking ? '구직 등록을 해제했습니다.' : '구직 등록했습니다. 브이드림 매니저에게 알렸어요.').then(reload)}>
+            {seeking ? '구직 등록 해제' : '구직 등록하기'}
+          </Button>
+        )}
         <Status msg={a.msg} />
       </Section>
       <ResumeEditor workerId={me!.id} />
@@ -532,10 +588,13 @@ function JobDetail() {
         <>
           <PageTitle>{p.title}</PageTitle>
           <Typography color="text.secondary" sx={{ mb: 2 }}>{p.companyName}</Typography>
-          {[['직무', lb(p.jobField)], ['근무 형태', lb(p.workType)], ['근무 시간', `${daysKo(p.workDays)} ${p.workStartTime}~${p.workEndTime}`], ['주 소정근로시간', `${p.weeklyWorkHours}시간`],
-            ['급여', `${lb(p.salaryType)} ${p.salaryAmount.toLocaleString()}원`], ['지원 장비', p.equipmentSupport], ['복리후생', p.benefits], ['근무 시작 예정일', p.expectedStartDate], ['마감 예정일', p.deadlineDate]]
-            .map(([k, v]) => <Typography key={k}><b>{k}</b> {v ?? '-'}</Typography>)}
-          <Typography sx={{ whiteSpace: 'pre-wrap', my: 2 }}>{p.mainDuties}{'\n'}{p.description}</Typography>
+          {[['직무', lb(p.jobField)], ['근무 형태', `${lb(p.workType)}${p.workLocation ? ` · ${p.workLocation}` : ''}`], ['근무 시간', `${daysKo(p.workDays)} ${p.workStartTime}~${p.workEndTime}`], ['주 소정근로시간', `${p.weeklyWorkHours}시간`],
+            ['급여', `${lb(p.salaryType)} ${p.salaryAmount.toLocaleString()}원`], ['계약 형태', `${lb(p.contractType)}${p.expectedEndDate ? ` (~${p.expectedEndDate})` : ''}`], ['모집 인원', `${p.headcount}명`],
+            ['지원 장비', p.equipmentSupport], ['복리후생', p.benefits], ['근무 시작 예정일', p.expectedStartDate], ['마감 예정일', p.deadlineDate]]
+            .map(([k, v]) => <Typography key={k}><b>{k}</b> {v || '-'}</Typography>)}
+          <Section title="주요 업무"><Typography sx={{ whiteSpace: 'pre-wrap' }}>{p.mainDuties}</Typography></Section>
+          {p.requirements && <Section title="자격 요건·우대 사항"><Typography sx={{ whiteSpace: 'pre-wrap' }}>{p.requirements}</Typography></Section>}
+          {p.description && <Section title="상세 설명"><Typography sx={{ whiteSpace: 'pre-wrap' }}>{p.description}</Typography></Section>}
           {p.myApplication ? <Alert severity="info">지원 상태: {lb(p.myApplication.status)}</Alert>
             : <Button fullWidth variant="contained" sx={BIG} disabled={!p.isOpen} onClick={() => apply(false)}>지원하기 (이력서가 기업에 공개됩니다)</Button>}
           <Status msg={a.msg} />
@@ -575,8 +634,16 @@ function Applications() {
 function Leaves() {
   const q = useQ<any>(['my-leaves'], '/leaves/me')
   const a = useAct()
+  const emps = useQ<any[]>(['my-emps'], '/employments/me')
   const [f, setF] = useState<LeaveIn & { endDate: string }>({ leaveType: 'ANNUAL', startDate: ymd(), endDate: ymd(), reason: '' })
   const b = q.data?.balance
+  const half = f.leaveType.startsWith('HALF')
+  // 반차는 오늘 이후의 계약상 근무일에만 쓸 수 있다 (서버와 같은 규칙을 미리 알려 준다)
+  const workDays: string[] = (emps.data?.find((e) => ['ACTIVE', 'PENDING'].includes(e.status))?.contract?.workDays ?? '').split(',').filter(Boolean)
+  const dow = f.startDate ? WEEK[(new Date(`${f.startDate}T00:00:00`).getDay() + 6) % 7] : ''
+  const halfErr = !half || !f.startDate ? '' : f.startDate < ymd() ? '지난 날짜에는 반차를 신청할 수 없습니다.'
+    : workDays.length && !workDays.includes(dow) ? `근무일(${daysKo(workDays.join(','))})이 아닌 날에는 반차를 신청할 수 없습니다.` : ''
+  const rangeErr = !half && f.startDate && f.endDate && f.endDate < f.startDate ? '종료일이 시작일보다 빠릅니다.' : ''
   return (
     <Box>
       <BackLink />
@@ -587,10 +654,13 @@ function Leaves() {
           <TextField select label="종류" value={f.leaveType} onChange={(e) => setF({ ...f, leaveType: e.target.value as LeaveIn['leaveType'] })}>
             {['ANNUAL', 'HALF_DAY_AM', 'HALF_DAY_PM', 'SICK', 'OTHER'].map((x) => <MenuItem key={x} value={x}>{L[x]}</MenuItem>)}
           </TextField>
-          <TextField type="date" label="시작일" value={f.startDate} onChange={(e) => setF({ ...f, startDate: e.target.value })} InputLabelProps={{ shrink: true }} />
-          {!f.leaveType.startsWith('HALF') && <TextField type="date" label="종료일" value={f.endDate} onChange={(e) => setF({ ...f, endDate: e.target.value })} InputLabelProps={{ shrink: true }} />}
+          <TextField type="date" label={half ? '날짜' : '시작일'} value={f.startDate} onChange={(e) => setF({ ...f, startDate: e.target.value })} InputLabelProps={{ shrink: true }}
+            inputProps={half ? { min: ymd() } : undefined} error={!!halfErr} helperText={halfErr || (half && workDays.length ? `근무일: ${daysKo(workDays.join(','))}` : ' ')} />
+          {!half && <TextField type="date" label="종료일" value={f.endDate} onChange={(e) => setF({ ...f, endDate: e.target.value })} InputLabelProps={{ shrink: true }}
+            inputProps={{ min: f.startDate || undefined }} error={!!rangeErr} helperText={rangeErr || ' '} />}
           <TextField label="사유" value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} />
-          <Button variant="contained" sx={BIG} onClick={() => a.run(() => post('/leaves', { ...f, endDate: f.leaveType.startsWith('HALF') ? f.startDate : f.endDate }), '휴가를 신청했습니다.')}>신청하기</Button>
+          <Button variant="contained" sx={BIG} disabled={a.busy || !f.startDate || !!halfErr || !!rangeErr}
+            onClick={() => a.run(() => post('/leaves', { ...f, reason: f.reason?.trim(), endDate: half ? f.startDate : f.endDate }), '휴가를 신청했습니다.')}>신청하기</Button>
           <Status msg={a.msg} />
         </Stack>
       </Section>
@@ -634,9 +704,9 @@ function Resign() {
       <PageTitle>퇴사 신청</PageTitle>
       <Typography sx={{ mb: 2 }}>퇴사 전에 담당 매니저와 먼저 이야기해 주세요. 신청하면 담당 매니저에게 알림이 갑니다.</Typography>
       <Stack spacing={1.5}>
-        <TextField type="date" label="퇴사 예정일" value={f.plannedDate} onChange={(e) => setF({ ...f, plannedDate: e.target.value })} InputLabelProps={{ shrink: true }} />
+        <TextField type="date" label="퇴사 예정일" value={f.plannedDate} onChange={(e) => setF({ ...f, plannedDate: e.target.value })} InputLabelProps={{ shrink: true }} inputProps={{ min: ymd() }} />
         <TextField label="사유" multiline value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} />
-        <Button variant="contained" color="error" sx={BIG} disabled={!f.plannedDate || !f.reason} onClick={() => setConfirm(true)}>퇴사 신청하기</Button>
+        <Button variant="contained" color="error" sx={BIG} disabled={a.busy || !f.plannedDate || !f.reason.trim()} onClick={() => setConfirm(true)}>퇴사 신청하기</Button>
       </Stack>
       <Status msg={a.msg} />
       {q.data?.map((r) => (
@@ -645,7 +715,7 @@ function Resign() {
       ))}
       <Dialog open={confirm} onClose={() => setConfirm(false)}>
         <DialogTitle>퇴사를 신청할까요?</DialogTitle>
-        <DialogActions><Button onClick={() => setConfirm(false)}>취소</Button><Button color="error" variant="contained" onClick={() => { setConfirm(false); a.run(() => post('/resignations', f), '퇴사를 신청했습니다.') }}>신청</Button></DialogActions>
+        <DialogActions><Button onClick={() => setConfirm(false)}>취소</Button><Button color="error" variant="contained" onClick={async () => { setConfirm(false); if (await a.run(() => post('/resignations', { ...f, reason: f.reason.trim() }), '퇴사를 신청했습니다.') !== undefined) setF({ plannedDate: '', reason: '' }) }}>신청</Button></DialogActions>
       </Dialog>
     </Box>
   )
@@ -657,7 +727,7 @@ function PasswordForm() {
   const [p, setP] = useState({ currentPassword: '', newPassword: '', confirm: '' })
   const mismatch = !!p.confirm && p.newPassword !== p.confirm
   return (
-    <Stack spacing={1.5} component="form" onSubmit={(e) => { e.preventDefault(); a.run(() => post('/auth/password', { currentPassword: p.currentPassword, newPassword: p.newPassword }), '비밀번호를 바꿨습니다.').then(() => setP({ currentPassword: '', newPassword: '', confirm: '' })) }}>
+    <Stack spacing={1.5} component="form" onSubmit={(e) => { e.preventDefault(); a.run(() => post('/auth/password', { currentPassword: p.currentPassword, newPassword: p.newPassword }), '비밀번호를 바꿨습니다.').then((r) => { if (r !== undefined) setP({ currentPassword: '', newPassword: '', confirm: '' }) }) }}>
       <Typography variant="h3" component="h2">비밀번호 변경</Typography>
       <TextField type="password" label="현재 비밀번호" autoComplete="current-password" value={p.currentPassword} onChange={(e) => setP({ ...p, currentPassword: e.target.value })} />
       <TextField type="password" label="새 비밀번호 (8자 이상)" autoComplete="new-password" value={p.newPassword} onChange={(e) => setP({ ...p, newPassword: e.target.value })} />

@@ -109,7 +109,8 @@ export function DataTable<T>({ rows, cols, onRow, caption }: { rows: T[]; cols: 
         <TableBody>
           {rows.map((r, i) => (
             <TableRow key={i} hover={!!onRow} onClick={onRow ? () => onRow(r) : undefined} sx={onRow ? { cursor: 'pointer' } : undefined}
-              tabIndex={onRow ? 0 : undefined} onKeyDown={onRow ? (e) => { if (e.key === 'Enter') onRow(r) } : undefined}>
+              // 행 안의 버튼에서 누른 Enter는 그 버튼의 동작만 하게 한다 (행 이동이 함께 일어나지 않게)
+              tabIndex={onRow ? 0 : undefined} onKeyDown={onRow ? (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) onRow(r) } : undefined}>
               {cols.map((c) => <TableCell key={c.label}>{c.render(r)}</TableCell>)}
             </TableRow>
           ))}
@@ -119,18 +120,40 @@ export function DataTable<T>({ rows, cols, onRow, caption }: { rows: T[]; cols: 
   )
 }
 
-/** 사유 입력 등 간단한 확인 대화상자 */
-export function PromptDialog({ open, title, label, required, onClose, onOk, okText = '확인' }: {
+/** 사유 입력 등 간단한 확인 대화상자. Enter로 확인, Shift+Enter로 줄바꿈 */
+export function PromptDialog({ open, title, label, required, onClose, onOk, okText = '확인', initial = '', inputType, helperText, inputProps }: {
   open: boolean; title: string; label?: string; required?: boolean; onClose: () => void; onOk: (v: string) => void; okText?: string
+  initial?: string; inputType?: string; helperText?: string; inputProps?: object
 }) {
-  const [v, setV] = useState('')
+  const [v, setV] = useState(initial)
+  useEffect(() => { if (open) setV(initial) }, [open, initial])
+  const blocked = !!required && !v.trim()
+  const submit = () => { if (blocked) return; onOk(inputType ? v : v.trim()); setV(''); onClose() }
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="xs">
       <DialogTitle>{title}</DialogTitle>
-      {label && <DialogContent><TextField autoFocus fullWidth multiline minRows={2} label={label} value={v} onChange={(e) => setV(e.target.value)} sx={{ mt: 1 }} /></DialogContent>}
+      {label && <DialogContent><TextField autoFocus fullWidth multiline={!inputType} minRows={inputType ? undefined : 2} type={inputType} label={label} value={v}
+        required={required} helperText={helperText ?? (required ? '필수 입력입니다. Enter로 확인, Shift+Enter로 줄바꿈' : undefined)} inputProps={inputProps}
+        onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }} sx={{ mt: 1 }} /></DialogContent>}
       <DialogActions>
         <Button onClick={onClose}>닫기</Button>
-        <Button variant="contained" disabled={required && !v.trim()} onClick={() => { onOk(v); setV(''); onClose() }}>{okText}</Button>
+        <Button variant="contained" disabled={blocked} onClick={submit}>{okText}</Button>
+      </DialogActions>
+    </Dialog>
+  )
+}
+
+/** 삭제처럼 되돌리기 어려운 동작 전에 묻는 대화상자 */
+export function ConfirmDialog({ open, title, text, okText = '확인', danger = true, onClose, onOk }: {
+  open: boolean; title: string; text: ReactNode; okText?: string; danger?: boolean; onClose: () => void; onOk: () => void
+}) {
+  return (
+    <Dialog open={open} onClose={onClose} fullWidth maxWidth="xs" aria-describedby="confirm-dialog-text">
+      <DialogTitle>{title}</DialogTitle>
+      <DialogContent><Typography id="confirm-dialog-text">{text}</Typography></DialogContent>
+      <DialogActions>
+        <Button onClick={onClose} autoFocus>닫기</Button>
+        <Button variant="contained" color={danger ? 'error' : 'primary'} onClick={() => { onClose(); onOk() }}>{okText}</Button>
       </DialogActions>
     </Dialog>
   )
@@ -185,7 +208,11 @@ export function PhoneFrame({ children }: { children: ReactNode }) {
   const standalone = new URLSearchParams(location.search).get('standalone') === '1' || window.name === 'myvdream_mobile'
   const nav = useNavigate()
   const [blocked, setBlocked] = useState(false)
-  const short = useMediaQuery('(max-height:920px)')
+  // 높이가 낮은 화면에서도 프레임 전체가 보이도록 화면 높이에 맞춰 줄인다 (레이아웃 높이도 함께 줄인다)
+  const [vh, setVh] = useState(() => window.innerHeight)
+  useEffect(() => { const on = () => setVh(window.innerHeight); window.addEventListener('resize', on); return () => window.removeEventListener('resize', on) }, [])
+  const FRAME_H = 844 + 24
+  const scale = Math.max(0.5, Math.min(1, (vh - 32) / FRAME_H))
   // 높이를 화면에 고정해야 본문만 스크롤되고 하단 메뉴가 항상 보인다
   if (!wide || standalone) return <Box sx={{ height: '100dvh' }}>{children}</Box>
   const openPopup = () => {
@@ -204,12 +231,14 @@ export function PhoneFrame({ children }: { children: ReactNode }) {
         {blocked && <Alert severity="info">팝업이 차단되었습니다. 현재 화면에서 그대로 보셔도 됩니다.</Alert>}
         <Button variant="outlined" startIcon={<HomeOutlinedIcon />} onClick={() => nav('/')} sx={{ color: '#FFFFFF', borderColor: '#FFFFFF' }}>처음 화면으로</Button>
       </Stack>
-      <Box sx={{ width: 390 + 24, height: 844 + 24, p: '12px', borderRadius: '48px', bgcolor: tokens.navy[950], boxShadow: '0 30px 80px rgba(12,9,24,.45)',
-        transform: short ? 'scale(0.8)' : undefined, transformOrigin: 'center', flexShrink: 0 }}>
+      <Box sx={{ width: (390 + 24) * scale, height: FRAME_H * scale, flexShrink: 0 }}>
+      <Box sx={{ width: 390 + 24, height: FRAME_H, p: '12px', borderRadius: '48px', bgcolor: tokens.navy[950], boxShadow: '0 30px 80px rgba(12,9,24,.45)', boxSizing: 'border-box',
+        transform: scale < 1 ? `scale(${scale})` : undefined, transformOrigin: 'top left' }}>
         <Box sx={{ width: 390, height: 844, borderRadius: '38px', overflow: 'hidden', position: 'relative', bgcolor: 'background.default', containerType: 'inline-size',
           transform: 'translateZ(0)' /* 대화상자 배경(position: fixed)이 화면 모서리 안에서 잘리도록 기준 상자로 만든다 */ }}>
           {children}
         </Box>
+      </Box>
       </Box>
       <Card sx={{ maxWidth: 260, bgcolor: 'rgba(255,255,255,0.96)', color: tokens.gray[90] }}>
         <CardContent>
