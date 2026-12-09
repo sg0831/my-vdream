@@ -629,7 +629,7 @@ Caddyfile:
 | 항목 | 선택 | 이유 |
 |---|---|---|
 | 컴퓨트 | EC2 t3.micro (2 vCPU, 1GB) + 스왑 2GB, Ubuntu 24.04, 20GB gp3, CPU 크레딧 standard | 아래 '메모리 예산' 참고. 서울 리전 월 약 $15(부가세 별도, IPv4 포함). 느려지면 중지 → t3.small로 타입 변경 → 시작(탄력적 IP라 주소 유지) |
-| 네트워크 | 탄력적 IP, 보안 그룹 80·443·22 전체 허용. 22는 SSH 키 인증만(Ubuntu AMI 기본값: 비밀번호 로그인 꺼짐) | 배포 워크플로가 GitHub 러너에서 SSH로 접속하는데 러너 IP가 매번 바뀌어 IP로 제한할 수 없다. 호스트 키 지문 고정(`EC2_HOST_FINGERPRINT`)으로 중간자 공격을 막는다 |
+| 네트워크 | 탄력적 IP, 보안 그룹 80·443·22 전체 허용. 22는 SSH 키 인증만(Ubuntu AMI 기본값: 비밀번호 로그인 꺼짐) | 배포 워크플로가 GitHub 러너에서 SSH로 접속하는데 러너 IP가 매번 바뀌어 IP로 제한할 수 없다. 호스트 키 지문 고정(`EC2_HOST_FINGERPRINT`)으로 중간자 공격을 막는다. 지문은 ED25519 호스트 키 것 하나만 쓰므로 sshd도 ED25519 키만 제시하게 한다(`HostKeyAlgorithms ssh-ed25519`, 부트스트랩이 설정). 기본 설정에서는 `appleboy/ssh-action`이 다른 종류의 호스트 키로 협상해 `host key fingerprint mismatch`로 배포가 실패한다 |
 | 도메인 | 저가 도메인 1개 구입 (가비아, Namecheap 등) 후 A 레코드를 탄력적 IP로. Route 53 호스팅 영역은 선택 | IP 주소 링크는 인상이 나쁘고 HTTPS 발급에 도메인이 필요 |
 | 파일 | S3 버킷 1개(비공개). EC2에 IAM 역할 부여(해당 버킷 `PutObject`, `GetObject`, `DeleteObject`. 사진 교체·첨부 삭제 때 이전 객체를 지운다) | 키 파일을 서버에 두지 않음 |
 | DB | EC2 안 MySQL 컨테이너 + 볼륨 | RDS는 비용과 세팅 시간 대비 이점 없음. 데모 데이터는 매일 초기화되므로 백업 불필요 |
@@ -647,9 +647,9 @@ Caddyfile:
 ### 10.2 절차
 
 1. EC2 생성, 탄력적 IP 연결, 보안 그룹 설정, IAM 역할(S3) 부여.
-2. `deploy/ec2-bootstrap.sh`로 Docker, Compose 설치, 저장소 clone(`deploy/` 폴더만 사용), 배포용 SSH 키 쌍 생성.
+2. `deploy/ec2-bootstrap.sh`로 Docker, Compose 설치, 저장소 clone(`deploy/` 폴더만 사용), sshd ED25519 호스트 키 전용 설정(`/etc/ssh/sshd_config.d/50-my-vdream-hostkey.conf`), 배포용 SSH 키 쌍 생성.
 3. 도메인 A 레코드를 탄력적 IP로 설정하고 전파 확인.
-4. GitHub 저장소 Secrets에 `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`(개인키), `EC2_HOST_FINGERPRINT`(호스트 키 SHA256 지문), `DOMAIN` 등록. GHCR 패키지는 공개로 두어 EC2에서 로그인 없이 pull.
+4. GitHub 저장소 Secrets에 `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`(개인키), `EC2_HOST_FINGERPRINT`(부트스트랩이 출력하는 ED25519 호스트 키 SHA256 지문), `DOMAIN` 등록. GHCR 패키지는 공개로 두어 EC2에서 로그인 없이 pull.
 5. EC2에 `.env` 작성 후 첫 배포는 Actions의 deploy 워크플로(수동 실행)로 한다. 수동으로 할 때는 `IMAGE_TAG=sha-<CI를 통과한 커밋> bash deploy/deploy.sh`. Caddy가 인증서를 자동 발급한다.
 6. `https://{DOMAIN}/api/health`와 랜딩 페이지 확인, 데모 초기화 1회 실행.
 7. 이후 배포는 PR을 main에 머지하면 `deploy.yml`이 자동 수행한다 (11.4). 서버에 직접 들어가는 일은 장애 대응 때만.
