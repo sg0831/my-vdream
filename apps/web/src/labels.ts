@@ -36,9 +36,10 @@ export const lbIn = (scope: LabelScope, k?: string | null): string => (k ? (SCOP
 export const tone = (k?: string | null): 'success' | 'warning' | 'error' | 'info' | 'default' => {
   if (!k) return 'default'
   if (['CONFIRMED', 'COMPLETED', 'APPROVED', 'NORMAL', 'PUBLISHED', 'HIRED', 'PASSED', 'ACTIVE', 'DOUBLE', 'SINGLE', 'SEEKING'].includes(k)) return 'success'
-  if (['SUBMITTED', 'PENDING', 'PENDING_APPROVAL', 'RETURNED', 'LATE', 'EARLY_LEAVE', 'LATE_EARLY_LEAVE', 'NEEDS_REVIEW', 'INTERVIEW_SCHEDULED', 'DOCUMENT_PASSED', 'APPLIED'].includes(k)) return 'warning'
+  // warning(노랑)은 누군가의 처리를 기다리는 상태, info(파랑)는 절차가 진행 중인 상태
+  if (['SUBMITTED', 'PENDING', 'PENDING_APPROVAL', 'RETURNED', 'LATE', 'EARLY_LEAVE', 'LATE_EARLY_LEAVE', 'NEEDS_REVIEW', 'APPLIED'].includes(k)) return 'warning'
   if (['ABSENT', 'REJECTED', 'FAILED', 'DOCUMENT_FAILED', 'CANCELLED', 'EXCLUDED', 'RESIGNED'].includes(k)) return 'error'
-  if (['IN_PROGRESS', 'ON_LEAVE', 'ASSIGNED'].includes(k)) return 'info'
+  if (['IN_PROGRESS', 'ON_LEAVE', 'ASSIGNED', 'DOCUMENT_PASSED', 'INTERVIEW_SCHEDULED'].includes(k)) return 'info'
   return 'default'
 }
 /** 시각 입력란(type="time")에 넣을 KST HH:MM. 값이 없으면 빈 문자열 */
@@ -54,7 +55,14 @@ export const kst = (iso?: string | null, withDate = true) => {
   const d = new Date(iso)
   return d.toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', ...(withDate ? { month: 'numeric', day: 'numeric' } : {}), hour: '2-digit', minute: '2-digit', hour12: false })
 }
+/** 목록에 쓰는 날짜만 (예: 2026. 12. 9.) */
+export const kstDate = (iso?: string | null): string => (iso ? new Date(iso).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' }) : '-')
 export const ymd = (d = new Date()) => d.toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' })
+/** 오늘(KST)에서 n일 뒤의 YYYY-MM-DD */
+export const ymdAfter = (days: number): string => {
+  const [y, m, d] = ymd().split('-').map(Number)
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10)
+}
 export const ym = (d = new Date()) => ymd(d).slice(0, 7)
 export const hm = (min: number) => `${Math.floor(min / 60)}시간${min % 60 ? ` ${min % 60}분` : ''}`
 export const WEEK = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']

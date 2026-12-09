@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { daysKo, hm, kstTime, lb, lbIn, tone } from './labels'
 import { AuthProvider } from './auth'
-import { DataTable, PhoneFrame, PromptDialog, StatusChip } from './ui'
+import { DataTable, PhoneFrame, PromptDialog, Stat, StatGrid, StatusChip } from './ui'
 
 function wrap(ui: React.ReactNode) {
   return render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><AuthProvider>{ui}</AuthProvider></MemoryRouter></QueryClientProvider>)
@@ -19,6 +19,11 @@ describe('labels', () => {
     expect(tone('CONFIRMED')).toBe('success')
     expect(tone('ABSENT')).toBe('error')
     expect(hm(135)).toBe('2시간 15분')
+  })
+  it('처리 대기(노랑)와 진행 단계(파랑)를 다른 톤으로 나눈다', () => {
+    expect(tone('APPLIED')).toBe('warning')
+    expect(tone('DOCUMENT_PASSED')).toBe('info')
+    expect(tone('INTERVIEW_SCHEDULED')).toBe('info')
   })
   it('같은 코드라도 영역에 맞는 말로 보여준다', () => {
     expect(lb('NORMAL')).toBe('정상')
@@ -68,6 +73,34 @@ describe('DataTable', () => {
     expect(opened).toEqual([])
     fireEvent.keyDown(row, { key: 'Enter' })
     expect(opened).toEqual([1])
+  })
+})
+
+describe('StatGrid', () => {
+  it('카드 수에 맞춰 줄마다 고르게 나누고, 마지막 줄은 카드를 넓혀 빈 칸을 남기지 않는다 (조건부로 빠진 카드는 세지 않는다)', () => {
+    wrap(<StatGrid>{Array.from({ length: 9 }, (_, i) => <Stat key={i} label={`지표 ${i}`} value={i} />)}{false}</StatGrid>)
+    const css = [...document.querySelectorAll('style')].map((s) => s.textContent).join('')
+    expect(css).toContain('repeat(2, minmax(0, 1fr))')  // 좁은 화면: 2열, 마지막 한 장은 두 칸을 차지
+    expect(css).toContain('repeat(3, minmax(0, 1fr))')  // 중간 화면: 3×3
+    // 넓은 화면: 5+4. 20칸으로 나눠 첫 줄은 4칸씩, 마지막 줄 4장은 5칸씩 차지해 두 줄 모두 꽉 찬다
+    expect(css).toContain('repeat(20, minmax(0, 1fr))')
+    expect(css).toMatch(/nth-last-child\(-n\+4\)\s*\{\s*grid-column:\s*span 5/)
+  })
+  it('한 장이라도 보조 줄이 있으면 보조 줄이 없는 카드도 그 줄 높이를 비워 둔다', () => {
+    wrap(<StatGrid><Stat label="가" value={1} hint="기한 초과 2건" /><Stat label="나" value={2} /></StatGrid>)
+    const card = screen.getByText('나').parentElement!
+    expect(card.children).toHaveLength(3)
+    expect(card.children[2].textContent).toBe(String.fromCharCode(160))  // 줄 높이를 지키는 공백(nbsp)
+    expect(card.children[2].getAttribute('aria-hidden')).toBe('true')
+  })
+})
+
+describe('DataTable 줄바꿈', () => {
+  it('긴 글 열(wrap)만 줄바꿈하고 나머지 열과 머리글은 한 줄로 둔다', () => {
+    wrap(<DataTable caption="표" rows={[{ d: '2026-12-09', t: '긴 내용' }]} cols={[{ label: '날짜', render: (r) => r.d }, { label: '내용', wrap: true, render: (r) => r.t }]} />)
+    expect(getComputedStyle(screen.getByText('2026-12-09')).whiteSpace).toBe('nowrap')
+    expect(getComputedStyle(screen.getByText('긴 내용')).whiteSpace).not.toBe('nowrap')
+    expect(getComputedStyle(screen.getByRole('columnheader', { name: '내용' })).whiteSpace).toBe('nowrap')
   })
 })
 

@@ -15,3 +15,11 @@ KO: dict[str, str] = {
 
 def ko(code: str | None) -> str:
     return KO.get(code, code) if code else ""
+
+
+def duration_ko(minutes: int) -> str:
+    """분을 '9시간 31분'처럼 읽기 쉬운 말로 바꾼다. 60분 미만은 '25분'."""
+    h, m = divmod(max(int(minutes), 0), 60)
+    if not h:
+        return f"{m}분"
+    return f"{h}시간 {m}분" if m else f"{h}시간"

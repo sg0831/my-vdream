@@ -294,6 +294,7 @@ class Task(PK, Timestamps, Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime)
     completion_note: Mapped[str | None] = mapped_column(String(1000))
     cancel_reason: Mapped[str | None] = mapped_column(String(500))
+    reopen_reason: Mapped[str | None] = mapped_column(String(500))
     total_minutes: Mapped[int] = mapped_column(Integer, default=0)
     status_changed_by: Mapped[int | None] = FK("users.id")
     status_changed_at: Mapped[datetime | None] = mapped_column(DateTime)

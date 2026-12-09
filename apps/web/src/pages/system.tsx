@@ -2,10 +2,10 @@ import { useState } from 'react'
 import { Route, Routes } from 'react-router-dom'
 import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Stack, TextField, Typography } from '@mui/material'
 import { del, post, put } from '../api'
-import { L, lb } from '../labels'
+import { kstDate, L, lb } from '../labels'
 import { MessageDetail, MessagesPage, NotificationsPage } from '../shared'
 import { useAuth } from '../auth'
-import { ConfirmDialog, DataTable, Loading, PageTitle, Stat, StatGrid, Status, StatusChip, useAct, useQ } from '../ui'
+import { ConfirmDialog, DataTable, DialogError, KEEP, Loading, PageTitle, Section, Stat, StatGrid, Status, StatusChip, useAct, useDebounced, useDialogAct, useLast, useQ } from '../ui'
 import { AdminLayout, SA_MENU } from './admin'
 import { MyInfo } from './mobile'
 
@@ -42,16 +42,20 @@ const EMPTY_CO = { name: '', businessRegistrationNo: '', representativeName: '',
 
 function SysCompanies() {
   const [kw, setKw] = useState('')
-  const q = useQ<any[]>(['companies-sa', kw], '/companies', { q: kw.trim() || undefined })
+  const kwQ = useDebounced(kw.trim())
+  const q = useQ<any[]>(['companies-sa', kwQ], '/companies', { q: kwQ || undefined }, KEEP)
   const vms = useQ<any[]>(['users', 'VDREAM_MANAGER'], '/users', { role: 'VDREAM_MANAGER', status: 'ACTIVE' })
   const a = useAct()
-  const [f, setF] = useState<any>(null)
-  const open = (v: any) => { a.setMsg(null); setF(v) }
+  const d = useDialogAct(a)
+  const [f, setFRaw] = useState<any>(null)
+  const setF = (v: any) => { d.clear(); setFRaw(v) }  // 열거나 값을 고치면 지난 오류를 지운다
+  const shown = useLast(f)  // 닫히는 동안 제목이 바뀌어 보이지 않게 한다
+  const open = setF
   const save = () => {
     const body = { ...f, managerId: f.managerId || null }
     delete body.id; delete body.managerName; delete body.activeWorkers; delete body.createdAt; delete body.updatedAt
-    // 실패하면 입력값을 지우지 않고 대화상자에 오류를 보여 준다
-    return a.run(() => (f.id ? put(`/companies/${f.id}`, body) : post('/companies', body)), '저장했습니다.').then((r) => { if (r !== undefined) setF(null) })
+    // 실패하면 입력값을 지우지 않고 대화상자 안에만 오류를 보여 준다
+    return d.run(() => (f.id ? put(`/companies/${f.id}`, body) : post('/companies', body)), '저장했습니다.').then((r) => { if (r !== undefined) setF(null) })
   }
   return (
     <Box>
@@ -59,11 +63,11 @@ function SysCompanies() {
       <TextField size="small" label="기업명·사업자번호 검색" value={kw} onChange={(e) => setKw(e.target.value)} sx={{ mb: 2, minWidth: 240 }} />
       <Status msg={a.msg} />
       <Loading q={q} />
-      {q.data && <DataTable caption="기업" rows={q.data} onRow={(r: any) => open({ ...r, managerId: r.managerId ?? '' })} cols={[
+      {q.data && <Section title={`기업 ${q.data.length}곳`}><DataTable caption="기업" rows={q.data} onRow={(r: any) => open({ ...r, managerId: r.managerId ?? '' })} cols={[
         { label: '기업명', render: (r: any) => r.name }, { label: '사업자번호', render: (r: any) => r.businessRegistrationNo }, { label: '담당 매니저', render: (r: any) => r.managerName ?? '미지정' },
-        { label: '재직', render: (r: any) => r.activeWorkers }, { label: '상태', render: (r: any) => <StatusChip value={r.status} label={r.status === 'ACTIVE' ? '활성' : '비활성'} /> }]} />}
+        { label: '재직', render: (r: any) => r.activeWorkers }, { label: '상태', render: (r: any) => <StatusChip value={r.status} label={r.status === 'ACTIVE' ? '활성' : '비활성'} /> }]} /></Section>}
       <Dialog open={!!f} onClose={() => setF(null)} fullWidth>
-        <DialogTitle>{f?.id ? '기업 수정' : '기업 등록'}</DialogTitle>
+        <DialogTitle>{shown?.id ? '기업 수정' : '기업 등록'}</DialogTitle>
         <DialogContent><Stack spacing={2} sx={{ mt: 1 }}>
           {f && [['name', '기업명'], ['businessRegistrationNo', '사업자등록번호'], ['representativeName', '대표자명'], ['employmentInsuranceNo', '고용보험 사업장관리번호'], ['industry', '업종'], ['address', '주소'], ['phone', '대표 전화']]
             .map(([k, l]) => <TextField key={k} label={l} required={k === 'name'} value={f[k] ?? ''} onChange={(e) => setF({ ...f, [k]: e.target.value })}
@@ -71,9 +75,9 @@ function SysCompanies() {
           {f && <TextField select label="담당 매니저" value={f.managerId} onChange={(e) => setF({ ...f, managerId: e.target.value })}><MenuItem value="">미지정</MenuItem>{vms.data?.map((v) => <MenuItem key={v.id} value={v.id}>{v.name}</MenuItem>)}</TextField>}
           {f && <TextField select label="상태" value={f.status} onChange={(e) => setF({ ...f, status: e.target.value })}
             helperText={f.status === 'INACTIVE' ? '비활성 기업의 담당자는 로그인할 수 없습니다.' : undefined}><MenuItem value="ACTIVE">활성</MenuItem><MenuItem value="INACTIVE">비활성</MenuItem></TextField>}
-          {a.msg && !a.msg.ok && <Alert severity="error">{a.msg.text}</Alert>}
+          <DialogError text={d.error} />
         </Stack></DialogContent>
-        <DialogActions><Button onClick={() => setF(null)}>닫기</Button><Button variant="contained" disabled={!f?.name?.trim() || a.busy} onClick={save}>저장</Button></DialogActions>
+        <DialogActions><Button onClick={() => setF(null)}>닫기</Button><Button variant="contained" disabled={!f?.name?.trim() || d.busy} onClick={save}>저장</Button></DialogActions>
       </Dialog>
     </Box>
   )
@@ -86,12 +90,16 @@ function SysUsers() {
   const [kw, setKw] = useState('')
   const [company, setCompany] = useState('')
   const [status, setStatus] = useState('')
-  const q = useQ<any[]>(['users', role, kw, company, status], '/users', { role: role || undefined, q: kw || undefined, company_id: company || undefined, status: status || undefined })
+  const kwQ = useDebounced(kw.trim())
+  const q = useQ<any[]>(['users', role, kwQ, company, status], '/users', { role: role || undefined, q: kwQ || undefined, company_id: company || undefined, status: status || undefined }, KEEP)
   const cos = useQ<any[]>(['companies-sa'], '/companies')
   const { me } = useAuth()
   const a = useAct()
-  const [f, setF] = useState<any>(null)
-  const open = (v: any) => { a.setMsg(null); setF(v) }
+  const d = useDialogAct(a)
+  const [f, setFRaw] = useState<any>(null)
+  const setF = (v: any) => { d.clear(); setFRaw(v) }  // 열거나 값을 고치면 지난 오류를 지운다
+  const shown = useLast(f)
+  const open = setF
   // 다른 시스템관리자 계정은 슈퍼관리자만 바꿀 수 있다. 슈퍼관리자는 비활성화할 수 없다
   const lockedSa = !!f?.id && f.role === 'SYSTEM_ADMIN' && f.id !== me?.id && !me?.isSuperAdmin
   const pwLocked = lockedSa || f?.isDemo
@@ -101,7 +109,7 @@ function SysUsers() {
     f.role === 'COMPANY_MANAGER' && !f.companyId && '소속 기업'].filter(Boolean) as string[]
   const save = () => {
     const b = { loginId: f.loginId.trim(), name: f.name.trim(), role: f.role, password: f.password || null, phone: f.phone || null, email: f.email || null, companyId: f.companyId || null, status: f.status }
-    return a.run(() => (f.id ? put(`/users/${f.id}`, b) : post('/users', b)), '저장했습니다.').then((r) => { if (r !== undefined) setF(null) })
+    return d.run(() => (f.id ? put(`/users/${f.id}`, b) : post('/users', b)), '저장했습니다.').then((r) => { if (r !== undefined) setF(null) })
   }
   return (
     <Box>
@@ -119,13 +127,13 @@ function SysUsers() {
       <TextField size="small" label="이름·아이디 검색" value={kw} onChange={(e) => setKw(e.target.value)} sx={{ mb: 2, ml: 2 }} />
       <Status msg={a.msg} />
       <Loading q={q} />
-      {q.data && <DataTable caption="계정" rows={q.data} onRow={(r: any) => open({ ...r, password: '', companyId: r.companyId ?? '' })} cols={[
+      {q.data && <Section title={`계정 ${q.data.length}개`}><DataTable caption="계정" rows={q.data} onRow={(r: any) => open({ ...r, password: '', companyId: r.companyId ?? '' })} cols={[
         { label: '아이디', render: (r: any) => r.loginId }, { label: '이름', render: (r: any) => r.name },
         { label: '역할', render: (r: any) => <>{lb(r.role)}{r.isSuperAdmin && <Chip size="small" color="primary" label="슈퍼관리자" sx={{ ml: 0.5 }} />}</> },
         { label: '소속', render: (r: any) => r.companyName ?? '-' }, { label: '데모', render: (r: any) => (r.isDemo ? '데모' : '') },
-        { label: '상태', render: (r: any) => <StatusChip value={r.status} label={r.status === 'ACTIVE' ? '활성' : '비활성'} /> }]} />}
+        { label: '상태', render: (r: any) => <StatusChip value={r.status} label={r.status === 'ACTIVE' ? '활성' : '비활성'} /> }]} /></Section>}
       <Dialog open={!!f} onClose={() => setF(null)} fullWidth>
-        <DialogTitle>{f?.id ? '계정 수정' : '계정 생성'}</DialogTitle>
+        <DialogTitle>{shown?.id ? '계정 수정' : '계정 생성'}</DialogTitle>
         <DialogContent><Stack spacing={2} sx={{ mt: 1 }}>
           {f && <>
             {lockedSa && <Alert severity="warning">다른 시스템관리자 계정입니다. 슈퍼관리자만 변경할 수 있어 읽기 전용으로 보여 드립니다.</Alert>}
@@ -142,10 +150,10 @@ function SysUsers() {
               label={f.isSuperAdmin ? '활성 (슈퍼관리자는 비활성화할 수 없습니다)' : f.isDemo ? '활성 (데모 계정은 비활성화할 수 없습니다)' : '활성'} />
             {f.id === me?.id && f.status === 'INACTIVE' && <Alert severity="warning">내 계정을 비활성화하면 바로 로그인할 수 없게 됩니다.</Alert>}
             {!!missing.length && <Typography variant="body2" color="text.secondary">저장하려면 입력하세요: {missing.join(', ')}</Typography>}
-            {a.msg && !a.msg.ok && <Alert severity="error">{a.msg.text}</Alert>}
+            <DialogError text={d.error} />
           </>}
         </Stack></DialogContent>
-        <DialogActions><Button onClick={() => setF(null)}>닫기</Button><Button variant="contained" disabled={!f || lockedSa || !!missing.length || pwShort || a.busy} onClick={save}>저장</Button></DialogActions>
+        <DialogActions><Button onClick={() => setF(null)}>닫기</Button><Button variant="contained" disabled={!f || lockedSa || !!missing.length || pwShort || d.busy} onClick={save}>저장</Button></DialogActions>
       </Dialog>
     </Box>
   )
@@ -154,33 +162,41 @@ function SysUsers() {
 function SysAnnouncements() {
   const q = useQ<any[]>(['announcements'], '/announcements')
   const a = useAct()
-  const [f, setF] = useState<any>(null)
+  const d = useDialogAct(a)
+  const [f, setFRaw] = useState<any>(null)
+  const setF = (v: any) => { d.clear(); setFRaw(v) }  // 열거나 값을 고치면 지난 오류를 지운다
+  const shown = useLast(f)
   const [delTarget, setDelTarget] = useState<any>(null)
+  const delShown = useLast(delTarget)
   const save = () => {
     const b = { title: f.title.trim(), content: f.content.trim(), audience: f.audience, isPinned: f.isPinned }
-    return a.run(() => (f.id ? put(`/announcements/${f.id}`, b) : post('/announcements', b)), '저장했습니다.').then((r) => { if (r !== undefined) setF(null) })
+    return d.run(() => (f.id ? put(`/announcements/${f.id}`, b) : post('/announcements', b)), f.id ? '공지를 수정했습니다.' : '공지를 올렸습니다.').then((r) => { if (r !== undefined) setF(null) })
   }
   return (
     <Box>
-      <PageTitle action={<Button variant="contained" onClick={() => { a.setMsg(null); setF({ title: '', content: '', audience: 'ALL', isPinned: false }) }}>공지 작성</Button>}>공지사항</PageTitle>
+      <PageTitle action={<Button variant="contained" onClick={() => setF({ title: '', content: '', audience: 'ALL', isPinned: false })}>공지 작성</Button>}>공지사항</PageTitle>
       <Status msg={a.msg} />
       <Loading q={q} />
-      {q.data && <DataTable caption="공지" rows={q.data} onRow={(r: any) => { a.setMsg(null); setF(r) }} cols={[{ label: '제목', render: (r: any) => r.title }, { label: '공개 범위', render: (r: any) => lb(r.audience) },
-        { label: '고정', render: (r: any) => (r.isPinned ? '고정' : '') }, { label: '', render: (r: any) => <Button size="small" color="error" onClick={(e) => { e.stopPropagation(); setDelTarget(r) }}>삭제</Button> }]} />}
-      <ConfirmDialog open={!!delTarget} title="공지 삭제" text={`'${delTarget?.title ?? ''}' 공지를 삭제할까요? 모든 사용자에게서 사라집니다.`} okText="삭제"
+      {q.data && <Section title={`공지 ${q.data.length}건`}><DataTable caption="공지" rows={q.data} onRow={(r: any) => setF(r)} cols={[{ label: '제목', wrap: true, render: (r: any) => r.title }, { label: '공개 범위', render: (r: any) => lb(r.audience) },
+        { label: '고정', render: (r: any) => (r.isPinned ? '고정' : '') }, { label: '작성일', render: (r: any) => kstDate(r.createdAt) },
+        { label: '', render: (r: any) => <>
+          <Button size="small" onClick={(e) => { e.stopPropagation(); setF(r) }}>수정</Button>
+          <Button size="small" color="error" onClick={(e) => { e.stopPropagation(); setDelTarget(r) }}>삭제</Button>
+        </> }]} /></Section>}
+      <ConfirmDialog open={!!delTarget} title="공지 삭제" text={`'${delShown?.title ?? ''}' 공지를 삭제할까요? 모든 사용자에게서 사라집니다.`} okText="삭제"
         onClose={() => setDelTarget(null)} onOk={() => a.run(() => del(`/announcements/${delTarget.id}`), '삭제했습니다.')} />
       <Dialog open={!!f} onClose={() => setF(null)} fullWidth>
-        <DialogTitle>공지</DialogTitle>
+        <DialogTitle>{shown?.id ? '공지 수정' : '공지 작성'}</DialogTitle>
         <DialogContent><Stack spacing={2} sx={{ mt: 1 }}>
           {f && <>
             <TextField label="제목" required value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} />
             <TextField label="본문" required multiline minRows={4} value={f.content} onChange={(e) => setF({ ...f, content: e.target.value })} />
             <TextField select label="공개 범위" value={f.audience} onChange={(e) => setF({ ...f, audience: e.target.value })}>{['ALL', 'VDREAM', 'COMPANY', 'WORKER'].map((x) => <MenuItem key={x} value={x}>{x === 'ALL' ? '모두' : x === 'WORKER' ? '근로자' : L[x]}</MenuItem>)}</TextField>
             <FormControlLabel control={<Checkbox checked={f.isPinned} onChange={(e) => setF({ ...f, isPinned: e.target.checked })} />} label="상단 고정" />
-            {a.msg && !a.msg.ok && <Alert severity="error">{a.msg.text}</Alert>}
+            <DialogError text={d.error} />
           </>}
         </Stack></DialogContent>
-        <DialogActions><Button onClick={() => setF(null)}>닫기</Button><Button variant="contained" disabled={!f?.title?.trim() || !f?.content?.trim() || a.busy} onClick={save}>저장</Button></DialogActions>
+        <DialogActions><Button onClick={() => setF(null)}>닫기</Button><Button variant="contained" disabled={!f?.title?.trim() || !f?.content?.trim() || d.busy} onClick={save}>{shown?.id ? '수정 저장' : '공지 올리기'}</Button></DialogActions>
       </Dialog>
     </Box>
   )

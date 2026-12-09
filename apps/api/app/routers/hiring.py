@@ -1,5 +1,5 @@
 """RESM, REGI, JOBP, APPL, EMPL, RESG."""
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
@@ -728,6 +728,9 @@ def resg_out(r: M.ResignationRequest) -> dict:
     return ser(r, workerName=r.worker.name, companyName=r.employment.company.name)
 
 
+RESIGN_MAX_DAYS_AHEAD = 365  # 화면의 날짜 입력칸 max와 같은 범위
+
+
 class ResgIn(In):
     planned_date: date
     reason: str
@@ -740,6 +743,8 @@ def request_resign(body: ResgIn, user: CurrentUser = Depends(require(WK)), db: S
         raise AppError("NOT_EMPLOYED", "재직 중인 기업이 없습니다.")
     if body.planned_date < max(today_kst(), e.start_date):
         raise AppError("INVALID_DATE", "퇴사 예정일은 오늘 이후여야 합니다.")
+    if body.planned_date > today_kst() + timedelta(days=RESIGN_MAX_DAYS_AHEAD):
+        raise AppError("INVALID_DATE", "퇴사 예정일은 오늘부터 1년 이내로 정해 주세요.")
     if not body.reason.strip():
         raise AppError("REASON_REQUIRED", "퇴사 사유를 적어 주세요.")
     if db.query(M.ResignationRequest).filter(M.ResignationRequest.employment_id == e.id, M.ResignationRequest.status == RS.PENDING).first():

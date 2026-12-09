@@ -43,7 +43,7 @@ from ..enums import EmploymentStatus, FilePurpose, HalfDayType, LeaveType, TaskP
 from ..enums import LeaveStatus as LS
 from ..enums import TaskStatus as TS
 from ..enums import WorkLogStatus as WS
-from ..labels import ko
+from ..labels import duration_ko, ko
 from ..ratelimit import limiter
 from ..schemas import In
 from ..storage import delete_file, download_url, save_upload, verify_sig
@@ -116,7 +116,8 @@ def today_summary(user: CurrentUser = Depends(require(WK)), db: Session = Depend
     return ok({"employment": {"id": e.id, "companyName": e.company.name, "status": employment_status(e, today).value},
                "record": att_out(rec) if rec else None, "isWorkday": is_workday(c, today),
                "workStart": c.work_start_time.isoformat("minutes") if c else None, "workEnd": c.work_end_time.isoformat("minutes") if c else None,
-               "todoTasks": [ser(t) for t in sorted(todays, key=lambda t: (t.status != TS.IN_PROGRESS, t.due_date or date.max))],
+               # task_out: 홈의 "오늘 할 일"도 업무 목록과 같이 기한 초과(overdue)를 알려 준다
+               "todoTasks": [task_out(t, today) for t in sorted(todays, key=lambda t: (t.status != TS.IN_PROGRESS, t.due_date or date.max))],
                "completedToday": len(done_today), "workLogStatus": wl.status.value if wl else None})
 
 
@@ -137,7 +138,7 @@ def check_in(user: CurrentUser = Depends(require(WK)), db: Session = Depends(get
     rec.leave_request_id = leave.id if leave else None
     db.add(rec)
     if late:
-        notify(db, company_cm_ids(db, e.company_id), "ATTENDANCE_LATE", "지각", f"{user.name} {late}분 지각", "/admin/attendance")
+        notify(db, company_cm_ids(db, e.company_id), "ATTENDANCE_LATE", "지각", f"{user.name} {duration_ko(late)} 지각", "/admin/attendance")
     db.commit()
     return ok(att_out(rec))
 
@@ -156,7 +157,7 @@ def check_out(user: CurrentUser = Depends(require(WK)), db: Session = Depends(ge
     rec.early_leave_minutes = early
     if early:
         rec.status = AT.LATE_EARLY_LEAVE if rec.status == AT.LATE else AT.EARLY_LEAVE
-        notify(db, company_cm_ids(db, e.company_id), "ATTENDANCE_EARLY_LEAVE", "조퇴", f"{user.name} {early}분 조퇴", "/admin/attendance")
+        notify(db, company_cm_ids(db, e.company_id), "ATTENDANCE_EARLY_LEAVE", "조퇴", f"{user.name} {duration_ko(early)} 조퇴", "/admin/attendance")
     wl = db.query(M.WorkLog).filter_by(employment_id=e.id, work_date=today).first()
     db.commit()
     return ok(att_out(rec) | {"workLogSubmitted": bool(wl and wl.status in (WS.SUBMITTED, WS.CONFIRMED))})
@@ -623,6 +624,7 @@ def complete_task(tid: int, body: NoteIn, user: CurrentUser = Depends(require(WK
     ensure_working(t)
     _move(t, TS.COMPLETED, user)
     t.completed_at, t.completion_note = utcnow(), (body.note or "").strip() or None
+    t.reopen_reason = None  # 다시 완료했으므로 지난 재오픈 사유는 지운다
     notify(db, company_cm_ids(db, t.company_id), "TASK_COMPLETED", "업무 완료", f"{user.name} · {t.title}", f"/admin/tasks/{t.id}")
     db.commit()
     return ok(task_out(t))
@@ -651,6 +653,8 @@ def reopen_task(tid: int, body: NoteIn, user: CurrentUser = Depends(require(CM, 
         raise AppError("NOTE_REQUIRED", "재오픈 사유를 적어 주세요.")
     _move(t, TS.IN_PROGRESS, user)
     t.completed_at = None  # 되돌린 업무는 완료 집계에서 뺀다
+    # 재오픈 사유는 업무 상세에 계속 보여 준다. 근로자가 스스로 되돌린 경우에는 사유가 없다
+    t.reopen_reason = body.note.strip() if user.role == CM else None
     if user.role == CM:
         notify(db, [t.employment.worker_id], "TASK_REOPENED", "업무 재오픈", f"{t.title}: {body.note.strip()}", f"/m/tasks/{t.id}")
     else:  # 근로자가 완료를 되돌리면 완료 알림을 받은 담당자도 알아야 한다

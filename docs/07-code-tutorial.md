@@ -582,7 +582,7 @@ docker compose run --rm --build web-test
 | `.githooks/pre-commit` | 커밋 전 ruff·tsc를 컨테이너에서 실행. `git config core.hooksPath .githooks`로 켠다 |
 | `scripts/generate-types.sh`, `apps/api/export_openapi.py` | OpenAPI JSON과 프론트 타입 재생성 (컨테이너에서 실행) |
 | `.github/workflows/deploy.yml` | main에 push되면 이미지를 GHCR에 올리고 SSH로 `deploy.sh` 실행, 헬스체크 |
-| `apps/api/alembic/versions/` | 초기 스키마, 순환 FK(users ↔ companies). 모델을 바꾸면 마이그레이션을 추가한다 |
+| `apps/api/alembic/versions/` | 초기 스키마, 순환 FK(users ↔ companies), 업무 재오픈 사유 컬럼, 옛 지각·조퇴 알림 문구 고치기(분 → 시간·분, 데이터만 바꾼다). 모델을 바꾸면 마이그레이션을 추가한다 |
 
 ## 6. 알고 읽어야 할 한계
 

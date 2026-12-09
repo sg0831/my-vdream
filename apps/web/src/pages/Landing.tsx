@@ -29,11 +29,12 @@ export default function Landing() {
   const { me, demo, login } = useAuth()
   const nav = useNavigate()
   const [busy, setBusy] = useState('')
-  const [err, setErr] = useState('')
+  // 오류는 누른 버튼 바로 옆에 보여 준다: 역할 체험은 카드 위, 로그인은 로그인 폼 안
+  const [err, setErr] = useState<{ at: 'demo' | 'login'; text: string } | null>(null)
   const [f, setF] = useState({ id: '', pw: '' })
   const enter = async (fn: () => Promise<any>, key: string) => {
-    setBusy(key); setErr('')
-    try { const u = await fn(); nav(homeOf(u.role)) } catch (e) { setErr(errMsg(e)) } finally { setBusy('') }
+    setBusy(key); setErr(null)
+    try { const u = await fn(); nav(homeOf(u.role)) } catch (e) { setErr({ at: key === 'login' ? 'login' : 'demo', text: errMsg(e) }) } finally { setBusy('') }
   }
   return (
     <Box sx={{ bgcolor: '#FFFFFF', color: tokens.gray[90], minHeight: '100vh' }}>
@@ -59,7 +60,7 @@ export default function Landing() {
       </Box>
       <Container component="main" sx={{ py: 5 }}>
         <Typography component="h2" variant="h2" sx={{ mb: 2 }}>역할별로 체험하기</Typography>
-        {err && <Alert severity="error" sx={{ mb: 2 }}>{err}</Alert>}
+        {err?.at === 'demo' && <Alert severity="error" role="alert" sx={{ mb: 2 }}>{err.text}</Alert>}
         {/* grid: 폭이 줄어도 카드 폭이 같게 유지된다(마지막 카드만 늘어나지 않음). 버튼은 카드 바닥에 맞춘다 */}
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' }, gap: 2 }}>
           {ROLES.map((r) => (
@@ -104,9 +105,10 @@ export default function Landing() {
         <Box id="login" sx={{ mt: 6, maxWidth: 420, scrollMarginTop: 24 }}>
           <Typography component="h2" variant="h3" sx={{ mb: 1 }}>아이디로 로그인</Typography>
           <Stack spacing={1.5} component="form" onSubmit={(e) => { e.preventDefault(); enter(() => login(f.id, f.pw), 'login') }}>
-            <TextField size="small" label="아이디" value={f.id} onChange={(e) => setF({ ...f, id: e.target.value })} autoComplete="username" />
-            <TextField size="small" label="비밀번호" type="password" value={f.pw} onChange={(e) => setF({ ...f, pw: e.target.value })} autoComplete="current-password" />
-            <Button type="submit" variant="outlined" disabled={!!busy}>로그인</Button>
+            <TextField size="small" label="아이디" value={f.id} onChange={(e) => { setF({ ...f, id: e.target.value }); setErr(null) }} autoComplete="username" error={err?.at === 'login'} />
+            <TextField size="small" label="비밀번호" type="password" value={f.pw} onChange={(e) => { setF({ ...f, pw: e.target.value }); setErr(null) }} autoComplete="current-password" error={err?.at === 'login'} />
+            {err?.at === 'login' && <Alert severity="error" role="alert">{err.text}</Alert>}
+            <Button type="submit" variant="outlined" disabled={!!busy || !f.id.trim() || !f.pw}>{busy === 'login' ? '로그인하는 중…' : '로그인'}</Button>
           </Stack>
         </Box>
         <Typography sx={{ mt: 6, color: tokens.gray[60] }}>

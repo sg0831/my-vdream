@@ -1,6 +1,6 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Children, createContext, isValidElement, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert, Badge, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem,
   Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography, alpha, useMediaQuery, useTheme,
@@ -11,6 +11,7 @@ import SwapHorizIcon from '@mui/icons-material/SwapHoriz'
 import OpenInNewIcon from '@mui/icons-material/OpenInNew'
 import HomeOutlinedIcon from '@mui/icons-material/HomeOutlined'
 import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined'
+import LightModeOutlinedIcon from '@mui/icons-material/LightModeOutlined'
 import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import { errMsg, get } from './api'
 import { homeOf, useAuth } from './auth'
@@ -21,6 +22,27 @@ export { lb, tone }
 
 export function useQ<T = any>(key: unknown[], url: string, params?: object, opts: object = {}) {
   return useQuery<T>({ queryKey: [...key, params], queryFn: () => get<T>(url, params), ...opts })
+}
+
+/** 검색어·필터를 바꿔 다시 불러오는 목록에 쓴다. 새 결과가 올 때까지 이전 목록을 그대로 보여 줘 화면이 비었다가 채워지지 않는다 */
+export const KEEP = { placeholderData: keepPreviousData }
+
+/** 날짜 입력칸의 최댓값. 브라우저가 연도를 6자리까지 받지 않게 한다 */
+export const DATE_MAX = '9999-12-31'
+export const MONTH_MAX = '9999-12'
+
+/** 입력값을 조금 늦게 따라가는 값. 글자를 칠 때마다 서버에 묻지 않게 한다 */
+export function useDebounced<T>(value: T, ms = 300): T {
+  const [v, setV] = useState(value)
+  useEffect(() => { const t = setTimeout(() => setV(value), ms); return () => clearTimeout(t) }, [value, ms])
+  return v
+}
+
+/** 대화상자가 닫히는 동안에도 마지막 값을 유지한다 (닫힘 애니메이션 중에 제목·내용이 다른 것으로 바뀌어 보이지 않게) */
+export function useLast<T>(v: T | null | undefined): T | null | undefined {
+  const r = useRef(v)
+  if (v != null) r.current = v
+  return v ?? r.current
 }
 
 /** 변경 요청 + 결과를 화면 텍스트로 남기는 훅 (자동 닫힘 토스트 금지, ACCS-008) */
@@ -36,9 +58,30 @@ export function useAct() {
   return { run, busy: m.isPending, msg, setMsg }
 }
 
-export function Status({ msg }: { msg: { ok: boolean; text: string } | null }) {
+type Msg = { ok: boolean; text: string } | null
+
+/** 대화상자 안의 저장 요청. 실패는 대화상자 안에만 보여 주고(뒤쪽 페이지에 겹쳐 뜨지 않게), 성공 문구는 페이지에 남긴다 */
+export function useDialogAct(page: { setMsg: (m: Msg) => void }) {
+  const d = useAct()
+  const run = async (fn: () => Promise<any>, done?: string) => {
+    const r = await d.run(fn)
+    if (r !== undefined && done) page.setMsg({ ok: true, text: done })
+    return r
+  }
+  // clear: 대화상자를 열거나 값을 고치면 지난 오류를 지운다
+  return { run, busy: d.busy, error: d.msg && !d.msg.ok ? d.msg.text : null, clear: () => d.setMsg(null) }
+}
+
+export function DialogError({ text }: { text: string | null }) {
+  return text ? <Alert severity="error" role="alert">{text}</Alert> : null
+}
+
+export function Status({ msg }: { msg: Msg }) {
+  const ref = useRef<HTMLDivElement>(null)
+  // 긴 화면 아래쪽에서 누른 버튼의 결과가 화면 밖에 뜨면 놓친다. 새 문구가 뜨면 보이는 곳까지 스크롤한다
+  useEffect(() => { if (msg) ref.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }) }, [msg])
   return (
-    <Box role="status" aria-live="polite" sx={{ my: msg ? 1.5 : 0 }}>
+    <Box ref={ref} role="status" aria-live="polite" sx={{ my: msg ? 1.5 : 0 }}>
       {msg && <Alert severity={msg.ok ? 'success' : 'error'}>{msg.text}</Alert>}
     </Box>
   )
@@ -90,12 +133,36 @@ export function Section({ title, children, action }: { title?: string; children:
   )
 }
 
-/** 통계 카드 묶음. 마지막 줄 카드도 같은 폭을 유지하고(늘어나지 않음), 같은 줄 카드끼리 라벨·숫자·보조 줄의 높이를 맞춘다 */
-export function StatGrid({ children, min = 150 }: { children: ReactNode; min?: number }) {
-  return <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(auto-fill, minmax(${min}px, 1fr))`, columnGap: 2, rowGap: 2, mb: 2 }}>{children}</Box>
+/** 통계 카드 묶음. 카드 수에 맞춰 열 수를 정해 줄마다 카드 수가 고르게 나뉘고(7+2처럼 치우치지 않음) 오른쪽이 비지 않는다.
+ *  나누어떨어지지 않으면(4+3, 5+4) 마지막 줄 카드를 넓혀 빈 칸 없이 채운다.
+ *  같은 줄 카드끼리 라벨·숫자·보조 줄의 높이를 맞추고, 한 장이라도 보조 줄이 있으면 모든 카드가 그 줄 높이를 비워 둬 줄마다 카드 높이가 같다.
+ *  카드는 Fragment로 묶지 말고 바로 넣어야 개수를 셀 수 있다 */
+const StatHint = createContext(false)
+const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a)
+
+export function StatGrid({ children }: { children: ReactNode }) {
+  const theme = useTheme()
+  const items = Children.toArray(children)
+  const n = Math.max(items.length, 1)
+  const anyHint = items.some((c) => isValidElement<{ hint?: string }>(c) && !!c.props.hint)
+  const sx: Record<string, unknown> = { display: 'grid', columnGap: 2, rowGap: 2, mb: 2 }
+  for (const [bp, max] of [['xs', 2], ['sm', 3], ['md', 4], ['lg', 5]] as const) {
+    const rows = Math.ceil(n / max)
+    const cols = Math.ceil(n / rows)  // 줄 수에 고르게 나눈 열 수
+    const last = n - cols * (rows - 1)  // 마지막 줄 카드 수
+    const tracks = (cols * last) / gcd(cols, last)  // 두 수의 최소공배수만큼 칸을 나눠 두 줄 모두 꽉 채운다
+    sx[theme.breakpoints.up(bp)] = {
+      gridTemplateColumns: `repeat(${tracks}, minmax(0, 1fr))`,
+      // :nth-child(n)은 모든 카드에 맞는다. 아래 마지막 줄 규칙과 우선순위를 같게 해 큰 화면 규칙이 작은 화면 규칙을 항상 덮는다
+      '& > :nth-child(n)': { gridColumn: `span ${tracks / cols}` },
+      [`& > :nth-last-child(-n+${last})`]: { gridColumn: `span ${tracks / last}` },
+    }
+  }
+  return <StatHint.Provider value={anyHint}><Box sx={sx}>{children}</Box></StatHint.Provider>
 }
 
 export function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
+  const reserveHint = useContext(StatHint)
   // subgrid: 라벨이 두 줄로 감긴 카드가 있어도 같은 줄의 숫자가 같은 높이에 놓인다
   const sub = { display: 'grid', gridRow: 'span 3', gridTemplateRows: 'subgrid', rowGap: 0 }
   return (
@@ -103,7 +170,8 @@ export function Stat({ label, value, hint }: { label: string; value: ReactNode; 
       <CardContent sx={sub}>
         <Typography variant="body2" color="text.secondary">{label}</Typography>
         <Typography sx={{ fontSize: 28, fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>{value}</Typography>
-        <Typography variant="body2" color="text.secondary">{hint}</Typography>
+        {/* 보조 줄이 없는 카드도 같은 묶음에 보조 줄이 있으면 한 줄을 비워 둔다 (줄마다 카드 높이가 달라지지 않게) */}
+        <Typography variant="body2" color="text.secondary" aria-hidden={!hint || undefined}>{hint || (reserveHint ? <>&nbsp;</> : null)}</Typography>
       </CardContent>
     </Card>
   )
@@ -119,20 +187,21 @@ export function Empty({ text = '표시할 내용이 없습니다.' }: { text?: s
   return <Typography color="text.secondary" sx={{ py: 2 }}>{text}</Typography>
 }
 
-export type Col<T> = { label: string; render: (r: T) => ReactNode; width?: number | string }
+/** wrap: 긴 글이 들어가는 열. 이 열만 줄바꿈되고, 날짜·이름·상태 같은 나머지 열은 한 줄로 유지한다 */
+export type Col<T> = { label: string; render: (r: T) => ReactNode; width?: number | string; wrap?: boolean; minWidth?: number }
 export function DataTable<T>({ rows, cols, onRow, caption }: { rows: T[]; cols: Col<T>[]; onRow?: (r: T) => void; caption: string }) {
   if (!rows.length) return <Empty />
   return (
     <TableContainer>
       <Table size="small">
         <caption style={{ position: 'absolute', left: -9999 }}>{caption}</caption>
-        <TableHead><TableRow>{cols.map((c) => <TableCell key={c.label} scope="col" sx={{ fontWeight: 700, width: c.width }}>{c.label}</TableCell>)}</TableRow></TableHead>
+        <TableHead><TableRow>{cols.map((c) => <TableCell key={c.label} scope="col" sx={{ fontWeight: 700, width: c.width, whiteSpace: 'nowrap' }}>{c.label}</TableCell>)}</TableRow></TableHead>
         <TableBody>
           {rows.map((r, i) => (
             <TableRow key={i} hover={!!onRow} onClick={onRow ? () => onRow(r) : undefined} sx={onRow ? { cursor: 'pointer' } : undefined}
               // 행 안의 버튼에서 누른 Enter는 그 버튼의 동작만 하게 한다 (행 이동이 함께 일어나지 않게)
               tabIndex={onRow ? 0 : undefined} onKeyDown={onRow ? (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) onRow(r) } : undefined}>
-              {cols.map((c) => <TableCell key={c.label}>{c.render(r)}</TableCell>)}
+              {cols.map((c) => <TableCell key={c.label} sx={c.wrap ? { minWidth: c.minWidth ?? 200 } : { whiteSpace: 'nowrap' }}>{c.render(r)}</TableCell>)}
             </TableRow>
           ))}
         </TableBody>
@@ -222,8 +291,14 @@ export function RoleSwitcher({ compact, iconOnly }: { compact?: boolean; iconOnl
 }
 
 export function ThemeToggle({ onToggle }: { onToggle: () => void }) {
+  const dark = useTheme().palette.mode === 'dark'
   // 옆의 쪽지·알림 아이콘과 같게 툴팁 없이 접근성 이름만 둔다 (툴팁은 축소된 휴대폰 프레임 밖 크기로 떠서 배지를 가렸다)
-  return <IconButton aria-label="밝은 테마와 어두운 테마 전환" onClick={onToggle} color="inherit" sx={INHERIT_HOVER}><DarkModeOutlinedIcon /></IconButton>
+  // 아이콘은 누르면 바뀔 테마를 보여 준다: 어두운 테마에서는 해, 밝은 테마에서는 달
+  return (
+    <IconButton aria-label={dark ? '밝은 테마로 전환' : '어두운 테마로 전환'} onClick={onToggle} color="inherit" sx={INHERIT_HOVER}>
+      {dark ? <LightModeOutlinedIcon /> : <DarkModeOutlinedIcon />}
+    </IconButton>
+  )
 }
 
 /** 데스크톱에서 근로자 화면을 휴대폰 프레임 안에 보여준다 (DEMO-003, DEMO-004) */
