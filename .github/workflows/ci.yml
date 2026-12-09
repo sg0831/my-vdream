@@ -8,14 +8,14 @@ jobs:
   api:  # 브랜치 보호의 필수 검사 이름은 `api`, `web` (기술스펙 11.1)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: ruff + pytest
         run: docker compose run --rm --build api-test
 
   web:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: OpenAPI 타입 생성물 일치 검사
         run: |
           bash scripts/generate-types.sh
@@ -26,7 +26,7 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: MySQL · S3 · 운영 이미지 API 위에서 마이그레이션 검사와 pytest
         run: docker compose run --rm --build integration-test
       - name: 운영 이미지 빌드 (프론트 운영 빌드 포함)
