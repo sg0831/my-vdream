@@ -173,8 +173,8 @@ docker compose --profile test down
 
 1. EC2(t3.micro, Ubuntu 24.04, CPU 크레딧 standard) 생성, 탄력적 IP, 보안 그룹 80·443·22(22는 GitHub Actions 러너가 SSH로 배포하므로 전체 허용. 접속은 SSH 키로만), S3 접근 IAM 역할(해당 버킷 `PutObject`·`GetObject`·`DeleteObject`)
 2. 도메인 A 레코드를 탄력적 IP로
-3. `bash deploy/ec2-bootstrap.sh <저장소 URL>` 후 `.env` 작성
-4. GitHub Environment `production`에 `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`, `EC2_HOST_FINGERPRINT`(부트스트랩이 출력하는 `SHA256:…` 호스트 키 지문), `DOMAIN` 등록. Environment에 필수 검토자(required reviewers)를 두면 배포 전 승인 단계도 생긴다
+3. `bash deploy/ec2-bootstrap.sh <저장소 URL>` 후 `.env` 작성. 부트스트랩은 sshd가 ED25519 호스트 키만 제시하도록 설정한다(`/etc/ssh/sshd_config.d/50-my-vdream-hostkey.conf`). 이 설정이 없으면 배포의 SSH 단계가 `host key fingerprint mismatch`로 실패한다
+4. GitHub Environment `production`에 `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`, `EC2_HOST_FINGERPRINT`(부트스트랩이 출력하는 `SHA256:…` ED25519 호스트 키 지문), `DOMAIN` 등록. Environment에 필수 검토자(required reviewers)를 두면 배포 전 승인 단계도 생긴다
 5. 첫 배포는 `main`에 머지하거나 Actions에서 deploy 수동 실행
 
 ## 확장 계획

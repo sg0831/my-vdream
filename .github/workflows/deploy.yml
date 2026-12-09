@@ -57,7 +57,7 @@ jobs:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
-          # 서버 호스트 키를 고정해 중간자 공격을 막는다 (ssh-keyscan 결과의 SHA256 지문, docs 참고)
+          # 서버 호스트 키를 고정해 중간자 공격을 막는다 (ED25519 호스트 키의 SHA256 지문. 서버 sshd는 이 키만 제시한다, docs 참고)
           fingerprint: ${{ secrets.EC2_HOST_FINGERPRINT }}
           envs: DEPLOY_SHA
           # 작업 폴더를 배포할 커밋으로 정확히 맞추고(git pull 대신), 그 커밋의 이미지로 기동한다.
