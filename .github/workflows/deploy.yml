@@ -37,14 +37,14 @@ jobs:
       - name: owner to lowercase
         run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
       # 서버는 커밋 고정 태그(sha-…)만 받는다. latest는 사람이 보기 위한 표시일 뿐 배포에 쓰지 않는다
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: apps/api
           push: true
           tags: ghcr.io/${{ env.OWNER }}/my-vdream-api:sha-${{ env.DEPLOY_SHA }},ghcr.io/${{ env.OWNER }}/my-vdream-api:latest
           cache-from: type=gha,scope=api
           cache-to: type=gha,mode=max,scope=api
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: apps/web
           build-args: VITE_GITHUB_URL=https://github.com/${{ github.repository }}
