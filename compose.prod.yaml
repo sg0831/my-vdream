@@ -1,0 +1,12 @@
+# 운영 구성(Caddy · API · 웹 · MySQL)을 로컬에서 그대로 띄운다. 운영 이미지를 이 저장소에서 직접 빌드한다.
+#   docker compose -f compose.prod.yaml up -d --build     →  http://localhost:8088
+#   docker compose -f compose.prod.yaml down              (데이터까지 지우려면 -v)
+# 운영 구성(deploy/docker-compose.yml)에 로컬용 오버라이드와 환경값을 얹어 그대로 쓴다.
+# 실제 서버(EC2) 배포는 .env를 만들고 `bash deploy/deploy.sh` (GHCR 이미지를 받아 기동).
+name: my-vdream
+include:
+  - path:
+      - deploy/docker-compose.yml
+      - deploy/docker-compose.local.yml
+    project_directory: deploy
+    env_file: deploy/local.env

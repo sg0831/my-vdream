@@ -1,0 +1,72 @@
+name: deploy
+# main에 올라간 커밋 중 CI(ci.yml: api · web · integration)를 모두 통과한 커밋만 배포한다.
+# 수동 실행(workflow_dispatch)도 그 커밋의 CI가 성공했는지 확인한 뒤에만 배포한다.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+concurrency: { group: deploy, cancel-in-progress: false }
+jobs:
+  build-and-deploy:
+    # CI가 성공했고, PR이 아니라 main에 push된 커밋일 때만
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    environment: production
+    permissions: { contents: read, packages: write, actions: read }
+    env:
+      # 배포할 커밋을 하나로 고정한다. 이후 main에 새 커밋이 올라와도 이 실행은 CI를 통과한 이 커밋만 배포한다
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - name: 수동 실행이면 이 커밋의 CI 성공 여부를 확인
+        if: github.event_name == 'workflow_dispatch'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          test "$GITHUB_REF" = "refs/heads/main" || { echo "main 브랜치만 배포합니다."; exit 1; }
+          ok=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${DEPLOY_SHA}&status=success" --jq '.total_count')
+          test "$ok" -gt 0 || { echo "커밋 ${DEPLOY_SHA}의 CI가 성공하지 않았습니다. 배포하지 않습니다."; exit 1; }
+      - uses: actions/checkout@v4
+        with: { ref: "${{ env.DEPLOY_SHA }}" }
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - name: owner to lowercase
+        run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      # 서버는 커밋 고정 태그(sha-…)만 받는다. latest는 사람이 보기 위한 표시일 뿐 배포에 쓰지 않는다
+      - uses: docker/build-push-action@v6
+        with:
+          context: apps/api
+          push: true
+          tags: ghcr.io/${{ env.OWNER }}/my-vdream-api:sha-${{ env.DEPLOY_SHA }},ghcr.io/${{ env.OWNER }}/my-vdream-api:latest
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+      - uses: docker/build-push-action@v6
+        with:
+          context: apps/web
+          build-args: VITE_GITHUB_URL=https://github.com/${{ github.repository }}
+          push: true
+          tags: ghcr.io/${{ env.OWNER }}/my-vdream-web:sha-${{ env.DEPLOY_SHA }},ghcr.io/${{ env.OWNER }}/my-vdream-web:latest
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+      - uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          # 서버 호스트 키를 고정해 중간자 공격을 막는다 (ssh-keyscan 결과의 SHA256 지문, docs 참고)
+          fingerprint: ${{ secrets.EC2_HOST_FINGERPRINT }}
+          envs: DEPLOY_SHA
+          # 작업 폴더를 배포할 커밋으로 정확히 맞추고(git pull 대신), 그 커밋의 이미지로 기동한다.
+          # deploy.sh가 헬스 체크에 실패하면 직전 배포 태그로 스스로 되돌리고 실패로 끝난다
+          script: |
+            set -euo pipefail
+            cd ~/my-vdream
+            git fetch --quiet origin main
+            git -c advice.detachedHead=false checkout --quiet --force "$DEPLOY_SHA"
+            IMAGE_TAG="sha-$DEPLOY_SHA" bash deploy/deploy.sh
+      - name: health check (외부)
+        run: curl -fsS --retry 12 --retry-delay 10 --retry-all-errors https://${{ secrets.DOMAIN }}/api/health

@@ -450,6 +450,7 @@ erDiagram
 | completed_at | DATETIME(3) | Y | | | |
 | completion_note | VARCHAR(1000) | Y | | | |
 | cancel_reason | VARCHAR(500) | Y | | | |
+| reopen_reason | VARCHAR(500) | Y | | | 기업 담당자가 재오픈하며 적은 사유. 다시 완료하면 지운다 |
 | total_minutes | INT | N | | 0 | 업무일지에서 누적 |
 | status_changed_by | BIGINT UNSIGNED | Y | FK users.id | | |
 | status_changed_at | DATETIME(3) | Y | | | |

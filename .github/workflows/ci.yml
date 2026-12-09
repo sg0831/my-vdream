@@ -1,0 +1,33 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+# 로컬과 같은 docker compose 명령만 쓴다 (README "테스트"). 러너에 Python·Node를 설치하지 않는다
+jobs:
+  api:  # 브랜치 보호의 필수 검사 이름은 `api`, `web` (기술스펙 11.1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ruff + pytest
+        run: docker compose run --rm --build api-test
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: OpenAPI 타입 생성물 일치 검사
+        run: |
+          bash scripts/generate-types.sh
+          git diff --exit-code apps/web/openapi.json apps/web/src/api-schema.d.ts
+      - name: tsc + vitest
+        run: docker compose run --rm --build web-test
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: MySQL · S3 · 운영 이미지 API 위에서 마이그레이션 검사와 pytest
+        run: docker compose run --rm --build integration-test
+      - name: 운영 이미지 빌드 (프론트 운영 빌드 포함)
+        run: docker compose -f compose.prod.yaml build

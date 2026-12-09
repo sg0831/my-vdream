@@ -1,0 +1,25 @@
+# 실제 AWS S3로 파일 저장을 확인할 때만 compose.yaml 위에 덧붙여 쓴다. CI와 평소 개발에는 쓰지 않는다.
+# 버킷 이름·액세스 키는 s3.local.env에 둔다 (git에 올리지 않는다. s3.local.env.example을 복사해 채운다).
+#
+#   자동 확인   docker compose -f compose.yaml -f compose.s3.yaml run --rm --build s3-check
+#               (올리기 · 임시 링크 내려받기 · 교체·삭제 시 객체 삭제까지 확인하고, 올린 객체는 지운다)
+#   화면 확인   docker compose -f compose.yaml -f compose.s3.yaml up --build     → http://localhost:5173
+#               API가 S3에 저장한다. 개발 DB와 분리된 DB(mysql_s3_data)를 쓰므로 처음 뜰 때 데모 데이터가
+#               새로 만들어지고, 그 샘플 PDF도 S3에 올라간다 (운영 첫 기동과 같은 흐름)
+#   끝내기      docker compose -f compose.yaml -f compose.s3.yaml down
+#               평소 개발로 돌아가려면 그다음 docker compose up (개발 DB는 그대로 있다)
+#               S3 확인용 DB만 지우기: docker volume rm my-vdream-dev_mysql_s3_data
+#               (down -v는 개발 DB 볼륨까지 지우므로 쓰지 않는다)
+services:
+  api:
+    env_file: [s3.local.env]
+    environment: { STORAGE_BACKEND: s3 }
+  mysql:
+    volumes: !override [mysql_s3_data:/var/lib/mysql]
+  s3-check:
+    profiles: [s3-check]  # up에는 포함하지 않는다. run으로만 실행
+    build: { context: apps/api, target: test }
+    env_file: [s3.local.env]
+    command: ["sh", "-c", "S3_TEST_BUCKET=\"$$S3_BUCKET\" exec python -m pytest -q -rs tests/test_s3_integration.py"]
+
+volumes: { mysql_s3_data: {} }

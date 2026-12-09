@@ -41,7 +41,7 @@
 | 프론트 린트 | ESLint 9, Prettier 3 | - | |
 | 컨테이너 | Docker, Docker Compose | Compose v2 | |
 | 리버스 프록시·TLS | Caddy | 2.x | HTTPS 자동 발급, 정적 파일 서빙, `/api` 프록시 |
-| 클라우드 | AWS EC2 (t3.small), S3, Route 53 또는 외부 도메인 | - | |
+| 클라우드 | AWS EC2 (t3.micro + 스왑 2GB), S3, Route 53 또는 외부 도메인 | - | |
 | CI/CD | GitHub Actions + GitHub Container Registry (GHCR) | - | PR마다 CI(린트, 타입, 테스트). main 머지 시 이미지 빌드·푸시 후 EC2 자동 배포 |
 | 버전 관리 | Git, GitHub (GitHub Flow) | - | main 보호, feature 브랜치, PR 필수, squash merge |
 
@@ -122,13 +122,12 @@ my-vdream/
 │     └─ package.json
 ├─ deploy/
 │  ├─ Caddyfile
-│  ├─ docker-compose.yml        # caddy, api, web-build, mysql
-│  ├─ docker-compose.dev.yml    # 개발: mysql만 (api, web은 호스트에서 실행)
-│  ├─ deploy.sh                 # EC2에서 docker compose pull && up -d (CD가 SSH로 호출)
+│  ├─ docker-compose.yml        # 운영: caddy, api, web-build, mysql
+│  ├─ docker-compose.local.yml  # 운영 구성을 로컬에서 띄울 때의 오버라이드 (compose.prod.yaml이 불러온다)
+│  ├─ deploy.sh                 # EC2에서 DB 백업 → 지정 태그로 pull·up → 헬스 체크 → 실패 시 자동 롤백 (CD가 SSH로 호출)
 │  └─ ec2-bootstrap.sh          # 새 EC2에 docker 설치, 저장소 clone, .env 자리
 ├─ scripts/
-│  ├─ export-openapi.py         # OpenAPI JSON 내보내기
-│  └─ generate-types.sh         # openapi-typescript 실행
+│  └─ generate-types.sh         # 컨테이너에서 OpenAPI JSON 내보내기 → openapi-typescript 실행
 ├─ docs/
 ├─ .github/
 │  ├─ workflows/
@@ -136,6 +135,9 @@ my-vdream/
 │  │  └─ deploy.yml             # main push: 이미지 빌드 → GHCR 푸시 → EC2 SSH 배포
 │  ├─ dependabot.yml            # pip, npm, actions 주간 업데이트 PR
 │  └─ PULL_REQUEST_TEMPLATE.md
+├─ compose.yaml                 # 개발 서버(핫리로드)와 테스트(유닛·통합). Docker만으로 실행
+├─ compose.prod.yaml            # 운영 구성을 로컬에서 그대로 실행
+├─ .githooks/pre-commit         # 커밋 전 ruff·tsc (컨테이너에서 실행)
 ├─ .env.example
 └─ README.md                    # 소개, 아키텍처, 데모 계정, 실행 방법, 확장 계획
 ```
@@ -328,9 +330,9 @@ openpyxl `write_only=True`. 근태(일별 + 월 집계 시트), 업무일지(항
 
 | 환경 | 명령 |
 |---|---|
-| 개발 | `uv run alembic revision --autogenerate -m "..."` → 검토 → `uv run alembic upgrade head` |
+| 개발 | `docker compose exec api alembic revision --autogenerate -m "..."` → 검토 → `docker compose restart api` (시작할 때 `alembic upgrade head`) |
 | 운영 | api 컨테이너 엔트리포인트가 `alembic upgrade head` 실행 |
-| 시드 | `uv run python -m app.seed` 또는 SA 화면의 데모 초기화 버튼 |
+| 시드 | 컨테이너가 시작할 때 비어 있으면 자동 실행(`python -m app.seed`). 다시 넣기: `docker compose exec api python -c "from app.seed import reset_and_seed; reset_and_seed()"` 또는 SA 화면의 데모 초기화 버튼 |
 
 ### 5.4 시간대 처리
 
@@ -396,7 +398,7 @@ openpyxl `write_only=True`. 근태(일별 + 월 집계 시트), 업무일지(항
 | `mint.300` | `#72C9C1` | 본사 mint-40 | 다크모드 링크·강조 텍스트 |
 | `mint.gradientEnd` | `#23CDB7` | 브이워크 | 대비 2.0:1로 텍스트 배경에 부적합. 그라데이션 시작색으로만 |
 | `mint.700` | `#0B7A71` | 본사 CTA | 라이트모드 주 버튼 배경(흰 글자), 링크 텍스트 |
-| `mint.800` | `#0E877D` | 본사 mint-95 | 주 버튼 호버 |
+| `mint.900` | `#08554F` | `#0B7A71`을 어둡게 | 주 버튼 호버(흰 글자 8.7:1). 이전 `#0E877D`는 기본색보다 밝아 대비가 4.4:1로 떨어져 바꿨다 |
 | `mint.50` | `#D7F4F2` | 본사 mint-5 | 민트 칩·배너 배경 |
 | `violet.500` | `#584C9D` | 본사 brand | 관리자 화면 주 버튼, 활성 메뉴, 앱바 |
 | `violet.700` | `#433594` | 본사 brand-hover | 관리자 주 버튼 호버 |
@@ -407,24 +409,24 @@ openpyxl `write_only=True`. 근태(일별 + 월 집계 시트), 업무일지(항
 | `navy.900` | `#150F29` | 본사 다크 표면 | 다크모드 카드 |
 | `navy.800` | `#1E1638` | 본사 다크 표면 | 다크모드 앱바·입력 배경 |
 | `gray.*` | `#030712` ~ `#F9FAFB` | 본사 gray 11단계 (Tailwind gray와 동일) | 텍스트, 테두리, 표면 |
-| `error` | 배경 `#FAEBE9`, 텍스트·아이콘 `#90241B`, 버튼 `#CE3426` | 본사 error-5·70·50 | 오류, 반려, 기한 초과 |
-| `success` | 배경 `#EBF7F2`, 텍스트 `#267D58`, 아이콘 `#36B37E` | 본사 success-5·70·50 | 확인됨, 완료, 승인 |
-| `warning` | 배경 `#FFF7E6`, 텍스트 `#805600`, 아이콘 `#FFAB00` | 본사 pending-5·80·50 | 승인 대기, 보완 요청, 제출됨 |
-| `info` | 배경 `#E6F2FB`(근사), 텍스트 `#085691`, 아이콘 `#0B78CB` | 본사 info-70·50 | 안내, 진행중 |
+| `error` | 배경 `#FAEBE9`, 텍스트·아이콘 `#90241B`, 버튼 `#CE3426`, 다크 main `#EF7B70`, 다크 칩 글자 `#F5A39B` | 본사 error-5·70·50 | 오류, 반려, 기한 초과 |
+| `success` | 배경 `#EBF7F2`, 텍스트 `#267D58`, 아이콘 `#36B37E`, 다크 칩 글자 `#8FD9B6` | 본사 success-5·70·50 | 확인됨, 완료, 승인 |
+| `warning` | 배경 `#FFF7E6`, 텍스트 `#805600`, 아이콘 `#FFAB00`, 다크 칩 글자 `#FFD27A` | 본사 pending-5·80·50 | 승인 대기, 보완 요청, 제출됨 |
+| `info` | 배경 `#E6F2FB`(근사), 텍스트 `#085691`, 아이콘 `#0B78CB`, 다크 칩 글자 `#9CCBF0` | 본사 info-70·50 | 안내, 진행중 |
 
 **MUI 테마 매핑**
 
 | MUI 팔레트 | 라이트 | 다크 | 비고 |
 |---|---|---|---|
-| `primary` (근로자 `/m`) | main `#0B7A71`, light `#2EB6AA`, dark `#0E877D`, contrastText `#FFFFFF` | main `#2EB6AA`, contrastText `#0C0918` | 라이트에서 `#2EB6AA`에 흰 글자는 2.5:1로 AA 미달이라 버튼 배경은 `#0B7A71`(5.2:1) |
+| `primary` (근로자 `/m`) | main `#0B7A71`, light `#2EB6AA`, dark `#08554F`, contrastText `#FFFFFF` | main `#2EB6AA`, contrastText `#0C0918` | 라이트에서 `#2EB6AA`에 흰 글자는 2.5:1로 AA 미달이라 버튼 배경은 `#0B7A71`(5.2:1) |
 | `primary` (관리자 `/admin`, `/system`) | main `#584C9D`, dark `#433594`, contrastText `#FFFFFF` | main `#9C93D1`, contrastText `#0C0918` | `#584C9D` + 흰 글자 7.15:1 (AAA) |
 | `secondary` | 근로자: `#584C9D` / 관리자: `#0B7A71` | 근로자: `#9C93D1` / 관리자: `#2EB6AA` | 서로의 주색을 보조색으로 교차 사용 |
-| `background.default` | `#FFFFFF` | `#0C0918` | |
-| `background.paper` | `#F6F5FB` (본사 `--ui-bg-alt`) | `#150F29` | |
+| `background.default` | `#F6F5FB` (본사 `--ui-bg-alt`) | `#0C0918` | 페이지 바탕을 연한 회보라로 두고 카드를 흰색으로 띄운다 |
+| `background.paper` | `#FFFFFF` | `#150F29` | |
 | `text.primary` | `#111827` | `#F9FAFB` | 본사 gray-90 / gray-5 |
 | `text.secondary` | `#4B5563` | `#9CA3AF` | gray-60 / gray-40 (라이트 7.6:1, 다크 7.0:1) |
 | `divider` | `#E5E7EB` | `#374151` | |
-| `error` / `success` / `warning` / `info` | 위 상태색 | 아이콘색을 main으로, 다크 배경에서는 텍스트색을 밝게 | |
+| `error` / `success` / `warning` / `info` | 위 상태색 | 아이콘색을 main으로, 다크 배경에서는 텍스트색을 밝게 | 다크 `error.main`은 `#EF7B70`(`#CE3426`은 다크 표면에서 3.9:1). 다크 상태 칩은 main 20% 배경 + 다크 칩 글자 |
 
 테마는 역할 경로에 따라 두 개(`workerTheme`, `adminTheme`)를 만들고 각각 라이트·다크 모드를 가진다. 네 조합 모두 `tokens.ts` 하나에서 생성한다.
 
@@ -436,7 +438,7 @@ openpyxl `write_only=True`. 근태(일별 + 월 집계 시트), 업무일지(항
 | 바이올렛은 "운영·관리의 색" | 관리자 앱바, 좌측 메뉴 활성 항목, 관리자 주 버튼, 브이드림 매니저 역할 뱃지, 랜딩의 관리자 체험 버튼에 쓴다 |
 | 텍스트 대비 | 유채색 배경 위 텍스트는 반드시 4.5:1 이상. 민트 배경에는 진한 글자(`#111827`, 7.1:1), 바이올렛 배경에는 흰 글자(7.2:1). `#2EB6AA`, `#23CDB7`, `#5DBEB6`, `#36B37E`, `#FFAB00` 위에 흰 글자 금지 |
 | 상태 칩 | 연한 배경 + 진한 텍스트 조합만 사용 (예: 승인 대기 `#FFF7E6` 위 `#805600`). 텍스트 레이블 필수 (색상 외 구분, ACCS-007) |
-| 랜딩 | 히어로는 `#0C0918` 배경에 민트·바이올렛 그라데이션 글로우(본사 히어로와 같은 분위기), 본문은 흰 배경. 아키텍처 그림은 민트(클라이언트)·바이올렛(서버)·회색(외부) 세 색만 |
+| 랜딩 | 히어로는 `#0C0918` 단색 배경(글로우 없음), 본문은 흰 배경. 아키텍처 그림은 민트(클라이언트)·바이올렛(서버)·회색(외부) 세 색만 |
 | 차트 | 계열색은 민트 `#2EB6AA`, 바이올렛 `#584C9D`, 그 다음 `#0B78CB`, `#FFAB00` 순. 상담 점수 추이 선은 민트 |
 | 그라데이션 | 큰 면(랜딩 히어로, 프레임 배경, 로그인 패널)에만. 버튼·칩에는 단색 |
 | 금지 | 브이드림·브이매치·브이워크 로고, 하트 모양 V 심볼, "브이드림" 워드마크 이미지 사용 금지. 색만 가져온다 |
@@ -527,7 +529,7 @@ openpyxl `write_only=True`. 근태(일별 + 월 집계 시트), 업무일지(항
 
 ## 8. 클라이언트 타입 생성
 
-`scripts/generate-types.sh`: `uv run python scripts/export-openapi.py > apps/web/openapi.json` → `npx openapi-typescript apps/web/openapi.json -o apps/web/src/api/schema.d.ts`. 생성물은 커밋한다. CI가 재생성 결과의 차이를 검사한다.
+`bash scripts/generate-types.sh`: api 컨테이너에서 `python export_openapi.py > apps/web/openapi.json` → web 컨테이너에서 `npx openapi-typescript openapi.json -o src/api-schema.d.ts`. 호스트에는 Docker만 있으면 된다. 생성물은 커밋한다. CI가 재생성 결과의 차이를 검사한다.
 
 ---
 
@@ -535,38 +537,44 @@ openpyxl `write_only=True`. 근태(일별 + 월 집계 시트), 업무일지(항
 
 ### 9.1 로컬 개발
 
-```bash
-cp .env.example .env
-```
+호스트에는 Docker만 있다고 전제한다(Python·Node·MySQL 미설치). 개발·테스트·검증·배포를 모두 컨테이너에서 한다. 저장소 루트의 `compose.yaml`이 개발 서버와 테스트를, `compose.prod.yaml`이 운영 구성의 로컬 실행을 맡는다.
 
-```bash
-docker compose -f deploy/docker-compose.dev.yml up -d
-```
+| 하려는 일 | 명령 (저장소 루트) | 내용 |
+|---|---|---|
+| 개발 서버 | `docker compose up --build` | mysql · api(uvicorn `--reload`) · web(Vite 개발 서버). `apps/api/app`, `apps/web/src`를 바인드 마운트해 저장하면 바로 반영. 웹 http://localhost:5173, API http://localhost:8000 |
+| 운영 구성 실행 | `docker compose -f compose.prod.yaml up -d --build` | 9.2의 운영 구성에 `deploy/docker-compose.local.yml`·`deploy/local.env`를 얹어 운영 이미지를 로컬 빌드로 띄운다. http://localhost:8088 |
+| 유닛 테스트 | `docker compose run --rm --build api-test`, `docker compose run --rm --build web-test` | 각각 ruff + pytest(SQLite), tsc + vitest. 한 번에: `docker compose up --build --abort-on-container-failure api-test web-test` |
+| 통합 테스트 | `docker compose run --rm --build integration-test` | 일회용 MySQL(`test-mysql`, tmpfs) · S3 호환 서버(`test-s3`, moto) · 운영 이미지 API(`test-api`)를 띄운 뒤 `alembic upgrade head` → `alembic check` → pytest 전체(MySQL, `test-api`에 HTTP 요청 포함) → S3 테스트(올리기·내려받기·삭제). 실제 AWS S3 확인은 수동으로 `compose.s3.yaml`의 `s3-check` (README) |
+| 정리 | `docker compose --profile test down` | 개발 서버와 테스트 컨테이너를 내린다. 개발 DB 볼륨은 유지 (`-v`를 붙이면 삭제) |
 
-```bash
-cd apps/api && uv sync && uv run alembic upgrade head && uv run python -m app.seed
-```
+- 테스트 서비스는 `test` profile이라 `docker compose up`(개발 서버)에는 포함되지 않는다. 테스트 명령은 실패하면 종료 코드가 0이 아니다.
+- 개발 서버(프로젝트 이름 `my-vdream-dev`)와 운영 구성 실행(`my-vdream`)은 프로젝트 이름·포트·볼륨이 달라 서로 영향을 주지 않는다.
+- `compose.yaml` 안의 DB 비밀번호 등은 개발·테스트 전용 값이다. 운영 값은 `.env`에만 둔다 (9.4).
+- 개발 서버의 Vite는 `/api`를 api 컨테이너(`http://api:8000`)로 넘긴다 (`vite.config.ts`).
 
-```bash
-cd apps/api && uv run uvicorn app.main:app --reload --port 8000
-```
+개발 중 부수 작업도 모두 컨테이너에서 한다. api 서비스는 `apps/api`를 폴더째 `/app`에 연결하고(가상환경은 이미지의 `/opt/venv`), web 서비스는 `src`·`index.html`·`openapi.json`·`package.json`·`package-lock.json`을 연결하므로 결과 파일이 저장소에 바로 남는다.
 
-```bash
-cd apps/web && npm install && npm run dev
-```
+| 하려는 일 | 명령 (저장소 루트) |
+|---|---|
+| 린트 · 타입 검사 | `docker compose run --rm --no-deps api ruff check app tests alembic` · `docker compose run --rm --no-deps web npx tsc --noEmit` |
+| 백엔드 의존성 변경 | `apps/api/pyproject.toml` 수정 → `docker compose run --rm --no-deps api uv lock` → `docker compose up --build` |
+| 프론트 의존성 변경 | `docker compose run --rm --no-deps web npm install --package-lock-only <패키지>` → `docker compose up --build` |
+| 마이그레이션 생성 | (개발 서버가 떠 있는 상태에서) `docker compose exec api alembic revision --autogenerate -m "설명"` → 검토 → `docker compose restart api` |
+| OpenAPI · 프론트 타입 재생성 | `bash scripts/generate-types.sh` |
+| 데모 데이터 다시 넣기 | `docker compose exec api python -c "from app.seed import reset_and_seed; reset_and_seed()"` (또는 시스템관리자 화면의 데모 초기화) |
+| 프론트 운영 빌드 확인 | `docker compose -f compose.prod.yaml build web-build` |
 
-- API: http://localhost:8000, Swagger: http://localhost:8000/api/docs
-- 웹: http://localhost:5173 (Vite 프록시가 `/api`를 8000으로 전달)
-- 개발은 `STORAGE_BACKEND=local`로 S3 없이 진행
+- 개발은 `STORAGE_BACKEND=local`로 S3 없이 진행 (업로드 파일은 `apps/api/uploads/`, git 제외)
+- 커밋 전 검사: `git config core.hooksPath .githooks` (11.2)
 
 ### 9.2 운영 Docker Compose (`deploy/docker-compose.yml`)
 
 | 서비스 | 이미지 또는 빌드 | 역할 |
 |---|---|---|
 | caddy | caddy:2 | 80, 443. HTTPS 자동 발급(Let's Encrypt). `/`는 `web_dist` 볼륨의 정적 파일, `/api/*`는 `api:8000`으로 프록시. SPA 폴백 `try_files {path} /index.html` |
-| api | `ghcr.io/<owner>/my-vdream-api:latest` (CD가 빌드·푸시) | `alembic upgrade head` 후 `uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2` |
+| api | `ghcr.io/<owner>/my-vdream-api:latest` (CD가 빌드·푸시) | `alembic upgrade head` 후 `uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${WEB_CONCURRENCY}`. 운영은 `WEB_CONCURRENCY=1` (이미지 기본값 2) |
 | web-build | `ghcr.io/<owner>/my-vdream-web:latest` (CD가 빌드·푸시) | 이미지 안의 `dist/`를 `web_dist` 볼륨에 복사하고 종료 |
-| mysql | mysql:8.4 | 볼륨 `mysql_data`. 호스트 포트 미노출 |
+| mysql | mysql:8.4 | 볼륨 `mysql_data`. 호스트 포트 미노출. 저메모리 옵션(10.1): `performance-schema=OFF`, `skip-log-bin`, `innodb-buffer-pool-size=64M`, `max-connections=40` |
 
 Caddyfile:
 
@@ -590,7 +598,7 @@ Caddyfile:
 |---|---|
 | api | `python:3.12-slim`, uv 설치, `uv sync --frozen --no-dev`, 비root 사용자 |
 | web | `node:22-alpine`에서 빌드 후 `dist/`만 담은 `alpine` 이미지. 컨테이너 시작 시 볼륨으로 복사하고 종료 (별도 nginx 이미지 없음) |
-| 빌드 위치 | 두 이미지 모두 GitHub Actions에서 빌드한다. EC2(t3.small)에서는 빌드하지 않아 메모리 부족을 피한다 |
+| 빌드 위치 | 두 이미지 모두 GitHub Actions에서 빌드한다. EC2(t3.micro)에서는 빌드하지 않아 메모리 부족을 피한다 |
 | 헬스체크 | api `/api/health`, mysql `mysqladmin ping` |
 
 ### 9.4 환경 변수
@@ -620,20 +628,29 @@ Caddyfile:
 
 | 항목 | 선택 | 이유 |
 |---|---|---|
-| 컴퓨트 | EC2 t3.small (2 vCPU, 2GB), Ubuntu 24.04, 20GB gp3 | Compose 4개 컨테이너에 충분. 월 약 2~3만원 |
-| 네트워크 | 탄력적 IP, 보안 그룹 80·443 전체 허용, 22는 내 IP만 | |
+| 컴퓨트 | EC2 t3.micro (2 vCPU, 1GB) + 스왑 2GB, Ubuntu 24.04, 20GB gp3, CPU 크레딧 standard | 아래 '메모리 예산' 참고. 서울 리전 월 약 $15(부가세 별도, IPv4 포함). 느려지면 중지 → t3.small로 타입 변경 → 시작(탄력적 IP라 주소 유지) |
+| 네트워크 | 탄력적 IP, 보안 그룹 80·443·22 전체 허용. 22는 SSH 키 인증만(Ubuntu AMI 기본값: 비밀번호 로그인 꺼짐) | 배포 워크플로가 GitHub 러너에서 SSH로 접속하는데 러너 IP가 매번 바뀌어 IP로 제한할 수 없다. 호스트 키 지문 고정(`EC2_HOST_FINGERPRINT`)으로 중간자 공격을 막는다 |
 | 도메인 | 저가 도메인 1개 구입 (가비아, Namecheap 등) 후 A 레코드를 탄력적 IP로. Route 53 호스팅 영역은 선택 | IP 주소 링크는 인상이 나쁘고 HTTPS 발급에 도메인이 필요 |
-| 파일 | S3 버킷 1개(비공개). EC2에 IAM 역할 부여(해당 버킷 `GetObject`, `PutObject`) | 키 파일을 서버에 두지 않음 |
+| 파일 | S3 버킷 1개(비공개). EC2에 IAM 역할 부여(해당 버킷 `PutObject`, `GetObject`, `DeleteObject`. 사진 교체·첨부 삭제 때 이전 객체를 지운다) | 키 파일을 서버에 두지 않음 |
 | DB | EC2 안 MySQL 컨테이너 + 볼륨 | RDS는 비용과 세팅 시간 대비 이점 없음. 데모 데이터는 매일 초기화되므로 백업 불필요 |
 | 로그 | `docker compose logs`, json-file 드라이버 용량 제한 | |
+
+메모리 예산 (t3.micro, 사용 가능 약 910MB). 로컬에서 운영 이미지에 데모 4개 역할로 동시 요청 660건을 보낸 직후 측정:
+
+| 구성 | API | MySQL | 합계 |
+|---|---|---|---|
+| 기본값 (워커 2, MySQL 기본) | 264MB | 543MB | 807MB. OS·Docker(약 300MB)를 더하면 RAM 초과 |
+| 저메모리 설정 (워커 1, 위 MySQL 옵션) | 147MB | 195MB | 342MB. OS·Docker·Caddy를 더해도 약 650MB |
+
+스왑 2GB(`ec2-bootstrap.sh`, swappiness 10)는 상시 사용이 아니라 배포 순간의 급증(이미지 받기, DB 백업, 새 컨테이너 시작)을 받아내는 보험이다. 평소 스왑 사용이 수백 MB로 유지되거나 응답이 느려지면 t3.small로 올린다.
 
 ### 10.2 절차
 
 1. EC2 생성, 탄력적 IP 연결, 보안 그룹 설정, IAM 역할(S3) 부여.
 2. `deploy/ec2-bootstrap.sh`로 Docker, Compose 설치, 저장소 clone(`deploy/` 폴더만 사용), 배포용 SSH 키 쌍 생성.
 3. 도메인 A 레코드를 탄력적 IP로 설정하고 전파 확인.
-4. GitHub 저장소 Secrets에 `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`(개인키), `DOMAIN` 등록. GHCR 패키지는 공개로 두어 EC2에서 로그인 없이 pull.
-5. EC2에 `.env` 작성 후 첫 1회만 `deploy/deploy.sh` 수동 실행. Caddy가 인증서를 자동 발급한다.
+4. GitHub 저장소 Secrets에 `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`(개인키), `EC2_HOST_FINGERPRINT`(호스트 키 SHA256 지문), `DOMAIN` 등록. GHCR 패키지는 공개로 두어 EC2에서 로그인 없이 pull.
+5. EC2에 `.env` 작성 후 첫 배포는 Actions의 deploy 워크플로(수동 실행)로 한다. 수동으로 할 때는 `IMAGE_TAG=sha-<CI를 통과한 커밋> bash deploy/deploy.sh`. Caddy가 인증서를 자동 발급한다.
 6. `https://{DOMAIN}/api/health`와 랜딩 페이지 확인, 데모 초기화 1회 실행.
 7. 이후 배포는 PR을 main에 머지하면 `deploy.yml`이 자동 수행한다 (11.4). 서버에 직접 들어가는 일은 장애 대응 때만.
 
@@ -670,115 +687,42 @@ Caddyfile:
 | 커밋 메시지 | Conventional Commits. `feat(api): 출근 체크와 지각 판정`, `fix(web): 휴대폰 프레임 스케일 계산`. 범위는 `api`, `web`, `deploy`, `ci`, `docs` |
 | PR 제목 | 커밋 메시지와 같은 형식. 스쿼시 머지 커밋이 된다 |
 | PR 템플릿 | 변경 내용, 관련 이슈, 확인 방법(스크린샷·Swagger 경로), 체크리스트(테스트 추가, 타입 생성물 갱신, 문서 갱신) |
-| 로컬 훅 | `pre-commit`으로 커밋 전 ruff·mypy(api), eslint·prettier(web) 실행. CI 실패를 미리 막는다 |
+| 로컬 훅 | `.githooks/pre-commit`이 커밋 전 ruff(api), tsc(web)를 컨테이너에서 실행. `git config core.hooksPath .githooks`로 켠다. CI 실패를 미리 막는다 |
 | 작은 PR | 변경 300줄 이내 목표. 큰 기능은 API PR과 화면 PR로 나눈다 |
 
 ### 11.3 CI 워크플로 (`.github/workflows/ci.yml`)
 
-PR과 `main` push마다 실행. 바뀐 경로에 해당하는 잡만 돈다.
+PR과 `main` push마다 실행. 러너에 Python·Node를 설치하지 않고 로컬과 같은 `docker compose` 명령을 그대로 쓴다 (9.1).
 
-| 잡 | 트리거 경로 | 단계 |
-|---|---|---|
-| `api` | `apps/api/**`, `.github/**` | `uv sync` (캐시) → `ruff check` → `ruff format --check` → `mypy` → `pytest` (MySQL 서비스 컨테이너 사용) |
-| `web` | `apps/web/**`, `.github/**` | `npm ci` (캐시) → `eslint` → `tsc --noEmit` → `vitest run` → `vite build` |
-| `types` | `apps/api/**`, `apps/web/src/api/**` | `scripts/generate-types.sh` 실행 후 `git diff --exit-code` (생성물 미갱신 감지) |
-| `docker` | `apps/**`, `deploy/**` | 두 Dockerfile `docker build` (푸시 없음). 배포 전에 이미지가 깨지는지 확인 |
-
-```yaml
-name: ci
-on:
-  pull_request:
-  push:
-    branches: [main]
-jobs:
-  api:
-    runs-on: ubuntu-latest
-    services:
-      mysql:
-        image: mysql:8.4
-        env: { MYSQL_ROOT_PASSWORD: test, MYSQL_DATABASE: test }
-        ports: ["3306:3306"]
-        options: --health-cmd "mysqladmin ping -h localhost" --health-interval 5s --health-retries 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-        with: { enable-cache: true }
-      - run: uv sync --frozen
-        working-directory: apps/api
-      - run: uv run ruff check . && uv run ruff format --check . && uv run mypy app
-        working-directory: apps/api
-      - run: uv run pytest
-        working-directory: apps/api
-        env: { DATABASE_URL: mysql+pymysql://root:test@127.0.0.1:3306/test }
-  web:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: apps/web/package-lock.json }
-      - run: npm ci && npm run lint && npx tsc --noEmit && npm test -- --run && npm run build
-        working-directory: apps/web
-```
-
-(`types`, `docker` 잡은 같은 파일에 추가. 전체 CI 시간 목표 5분 이내.)
+| 잡 | 단계 |
+|---|---|
+| `api` | `docker compose run --rm --build api-test` (ruff + pytest) |
+| `web` | `bash scripts/generate-types.sh` 후 `git diff --exit-code`(생성물 미갱신 감지) → `docker compose run --rm --build web-test` (tsc + vitest) |
+| `integration` | `docker compose run --rm --build integration-test` (MySQL · S3 · 운영 이미지 API, Alembic upgrade·check, pytest) → `docker compose -f compose.prod.yaml build` (운영 이미지와 프론트 운영 빌드가 깨지지 않는지 확인. 푸시 없음) |
 
 ### 11.4 CD 워크플로 (`.github/workflows/deploy.yml`)
 
-`main`에 push(=PR 머지)되면 실행. CI 성공을 기다리지 않고 별도로 돌되, 11.1의 보호 규칙 때문에 CI를 통과한 코드만 `main`에 들어온다.
+`main`에 들어온 커밋의 CI(`ci.yml`의 api·web·integration)가 **성공으로 끝난 뒤에만** 실행된다(`on: workflow_run`). 브랜치 보호만 믿지 않는다: 관리자 우회 push나 보호 규칙 변경이 있어도 CI를 통과하지 못한 커밋은 배포되지 않는다. 수동 실행(`workflow_dispatch`)도 그 커밋의 CI 성공 기록을 확인한 뒤에만 진행한다.
 
 | 단계 | 내용 |
 |---|---|
-| 1. 빌드·푸시 | `docker/build-push-action`으로 `apps/api`, `apps/web` 이미지를 빌드해 GHCR에 `latest`와 `sha-<커밋>` 두 태그로 푸시. `GITHUB_TOKEN`으로 로그인하므로 별도 비밀 없음. 레이어 캐시(`cache-from: type=gha`) |
-| 2. 배포 | `appleboy/ssh-action`으로 EC2에 접속해 `cd ~/my-vdream && git pull && bash deploy/deploy.sh` 실행. `deploy.sh`는 `docker compose pull && docker compose up -d --remove-orphans && docker image prune -f` |
-| 3. 확인 | `curl -fsS https://${DOMAIN}/api/health`가 200이 아니면 잡 실패. 실패 시 GitHub가 메일 알림 |
-| 환경 | GitHub Environment `production`에 Secrets를 두고 잡에 `environment: production` 지정. Deployments 탭에 배포 이력이 남는다 |
+| 0. 커밋 고정 | CI가 검사한 커밋(`workflow_run.head_sha`)을 `DEPLOY_SHA`로 고정한다. 그 사이 `main`에 새 커밋이 와도 이 실행은 검사를 통과한 커밋만 다룬다 |
+| 1. 빌드·푸시 | `DEPLOY_SHA`를 체크아웃해 `apps/api`, `apps/web` 이미지를 GHCR에 `sha-<커밋>`(배포용)과 `latest`(표시용)로 푸시 |
+| 2. 배포 | `appleboy/ssh-action`(호스트 키 지문 `EC2_HOST_FINGERPRINT` 고정)으로 접속해 `git fetch && git checkout <DEPLOY_SHA>`로 compose 파일까지 같은 커밋에 맞춘 뒤 `IMAGE_TAG=sha-<DEPLOY_SHA> bash deploy/deploy.sh`. `git pull`이나 `latest`를 쓰지 않으므로 "검사한 코드 = 실행되는 코드"가 보장된다 |
+| 3. deploy.sh | 배포 전 `mysqldump` 백업(`backups/`, 최근 10개) → `docker compose pull && up -d` → API 컨테이너 안에서 헬스 체크(최대 3분) → 성공하면 태그를 `deploy/.last-good-tag`에 기록, 실패하면 직전 정상 태그로 자동 롤백하고 실패로 끝난다 |
+| 4. 외부 확인 | `curl https://${DOMAIN}/api/health` 재시도. 실패하면 잡 실패(메일 알림) |
+| 환경 | GitHub Environment `production`에 Secrets를 두고 잡에 `environment: production` 지정. 필수 검토자를 두면 배포 전 사람 승인을 받을 수 있다 |
 
-```yaml
-name: deploy
-on:
-  push:
-    branches: [main]
-concurrency: { group: deploy, cancel-in-progress: false }
-jobs:
-  build-and-deploy:
-    runs-on: ubuntu-latest
-    environment: production
-    permissions: { contents: read, packages: write }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/login-action@v3
-        with: { registry: ghcr.io, username: ${{ github.actor }}, password: ${{ secrets.GITHUB_TOKEN }} }
-      - uses: docker/build-push-action@v6
-        with:
-          context: apps/api
-          push: true
-          tags: ghcr.io/${{ github.repository_owner }}/my-vdream-api:latest,ghcr.io/${{ github.repository_owner }}/my-vdream-api:sha-${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - uses: docker/build-push-action@v6
-        with:
-          context: apps/web
-          push: true
-          tags: ghcr.io/${{ github.repository_owner }}/my-vdream-web:latest,ghcr.io/${{ github.repository_owner }}/my-vdream-web:sha-${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: cd ~/my-vdream && git pull --ff-only && bash deploy/deploy.sh
-      - run: curl -fsS https://${{ secrets.DOMAIN }}/api/health
-```
+워크플로 전문은 `.github/workflows/deploy.yml`을 본다.
 
-롤백: 문제가 생기면 EC2에서 `IMAGE_TAG=sha-<이전 커밋> bash deploy/deploy.sh`로 이전 이미지를 올린다. compose 파일은 `image: ghcr.io/.../my-vdream-api:${IMAGE_TAG:-latest}` 형태로 태그를 변수화한다.
+롤백: 자동 롤백 외에 수동으로는 EC2에서 `IMAGE_TAG=sha-<이전 커밋> bash deploy/deploy.sh`. 마이그레이션이 적용된 뒤라면 `backups/`의 배포 전 덤프로 DB 상태를 확인한다.
 
 ### 11.5 왜 이 구성인가 (다른 선택지와 비교)
 
 | 선택지 | 장점 | 단점 | 판단 |
 |---|---|---|---|
 | **GitHub Actions → GHCR → SSH 배포 (채택)** | 설정 파일 2개, 추가 비용 0, EC2에서 빌드 안 함, Actions·Packages·Deployments 탭에 이력이 남아 보여주기 좋음 | SSH 키 관리 필요 | 2주 범위에서 가장 적은 설정으로 "진짜 CD" |
-| EC2에서 `git pull && docker compose build` | 더 단순 | t3.small에서 React 빌드가 느리고 메모리 부족 가능, 빌드 실패가 운영에 영향 | 1차 배포 전 임시로만 |
+| EC2에서 `git pull && docker compose build` | 더 단순 | t3.micro에서 React 빌드가 느리고 메모리 부족 가능, 빌드 실패가 운영에 영향 | 1차 배포 전 임시로만 |
 | AWS CodePipeline + CodeDeploy | AWS 네이티브 | 설정 항목이 많고 IAM 역할·에이전트 세팅에 하루 이상 | 2주에는 과함 |
 | ECS Fargate + ECR | 운영 표준 | 비용과 세팅 시간, 이 규모에 불필요 | 확장 계획에만 기재 |
 | EC2에 self-hosted runner | 비밀 없이 로컬 배포 | runner 유지 관리, 보안 | 불필요 |
@@ -817,7 +761,7 @@ jobs:
 
 | 항목 | 목표 |
 |---|---|
-| 응답 시간 | 조회 API p95 500ms 이내 (t3.small 기준) |
+| 응답 시간 | 조회 API p95 500ms 이내 (t3.micro 기준) |
 | 동시 사용자 | 수 명 (평가자) |
 | 가용성 | 이력서 제출 후 평가 기간 동안 상시 가동. 업타임 모니터 감시 |
 | 브라우저 | 최신 Chrome, Edge, Safari, Firefox. 데스크톱 1280px, 모바일 390px |

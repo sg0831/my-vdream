@@ -1,0 +1,49 @@
+# 운영: EC2 1대. 이미지는 GitHub Actions가 GHCR에 올린다 (기술스펙 11.4)
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment: { DOMAIN: "${DOMAIN}" }
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - web_dist:/srv/web:ro
+      - caddy_data:/data
+    depends_on: [api, web-build]
+  api:
+    image: ghcr.io/${GH_OWNER}/my-vdream-api:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    env_file: ../.env
+    environment:
+      # t3.micro(1GB)에 맞춰 uvicorn 워커 1개. 동기 엔드포인트는 스레드 풀에서 병렬 처리된다 (기술스펙 10.1)
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET을 .env에 32자 이상으로 설정하세요}
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE}?charset=utf8mb4
+    depends_on:
+      mysql: { condition: service_healthy }
+  web-build:
+    image: ghcr.io/${GH_OWNER}/my-vdream-web:${IMAGE_TAG:-latest}
+    volumes: [web_dist:/srv/web]
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      TZ: UTC
+    # 저메모리 설정 (t3.micro, 기술스펙 10.1). 기본값 약 540MB → 약 200MB.
+    # 성능 통계(performance_schema)와 바이너리 로그는 데모에 쓰지 않는다. 배포 전 백업은 deploy.sh의 mysqldump가 맡는다.
+    # 최대 연결 40: API 워커 1개의 풀(5 + 넘침 10) + 시작 시 마이그레이션·시드 + 백업에 충분하다
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci",
+              "--performance-schema=OFF", "--skip-log-bin",
+              "--innodb-buffer-pool-size=64M", "--innodb-log-buffer-size=8M",
+              "--max-connections=40", "--table-open-cache=200", "--key-buffer-size=8M"]
+    volumes: [mysql_data:/var/lib/mysql]
+    healthcheck:
+      # 127.0.0.1(TCP)로 확인한다. localhost(소켓)는 초기화 중인 임시 서버에도 응답해 너무 일찍 healthy가 된다
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 5s
+      retries: 20
+volumes: { web_dist: {}, caddy_data: {}, mysql_data: {} }
