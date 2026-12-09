@@ -32,4 +32,5 @@ ENV PATH="/opt/venv/bin:$PATH" PYTHONUNBUFFERED=1
 USER app
 EXPOSE 8000
 HEALTHCHECK CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"
-CMD ["sh", "-c", "alembic upgrade head && python -m app.seed && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips=*"]
+# 워커 수는 WEB_CONCURRENCY(기본 2). 운영 EC2(t3.micro)는 deploy/docker-compose.yml에서 1로 둔다
+CMD ["sh", "-c", "alembic upgrade head && python -m app.seed && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${WEB_CONCURRENCY:-2} --proxy-headers --forwarded-allow-ips=*"]

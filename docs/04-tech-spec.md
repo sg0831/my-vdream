@@ -41,7 +41,7 @@
 | 프론트 린트 | ESLint 9, Prettier 3 | - | |
 | 컨테이너 | Docker, Docker Compose | Compose v2 | |
 | 리버스 프록시·TLS | Caddy | 2.x | HTTPS 자동 발급, 정적 파일 서빙, `/api` 프록시 |
-| 클라우드 | AWS EC2 (t3.small), S3, Route 53 또는 외부 도메인 | - | |
+| 클라우드 | AWS EC2 (t3.micro + 스왑 2GB), S3, Route 53 또는 외부 도메인 | - | |
 | CI/CD | GitHub Actions + GitHub Container Registry (GHCR) | - | PR마다 CI(린트, 타입, 테스트). main 머지 시 이미지 빌드·푸시 후 EC2 자동 배포 |
 | 버전 관리 | Git, GitHub (GitHub Flow) | - | main 보호, feature 브랜치, PR 필수, squash merge |
 
@@ -572,9 +572,9 @@ openpyxl `write_only=True`. 근태(일별 + 월 집계 시트), 업무일지(항
 | 서비스 | 이미지 또는 빌드 | 역할 |
 |---|---|---|
 | caddy | caddy:2 | 80, 443. HTTPS 자동 발급(Let's Encrypt). `/`는 `web_dist` 볼륨의 정적 파일, `/api/*`는 `api:8000`으로 프록시. SPA 폴백 `try_files {path} /index.html` |
-| api | `ghcr.io/<owner>/my-vdream-api:latest` (CD가 빌드·푸시) | `alembic upgrade head` 후 `uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2` |
+| api | `ghcr.io/<owner>/my-vdream-api:latest` (CD가 빌드·푸시) | `alembic upgrade head` 후 `uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${WEB_CONCURRENCY}`. 운영은 `WEB_CONCURRENCY=1` (이미지 기본값 2) |
 | web-build | `ghcr.io/<owner>/my-vdream-web:latest` (CD가 빌드·푸시) | 이미지 안의 `dist/`를 `web_dist` 볼륨에 복사하고 종료 |
-| mysql | mysql:8.4 | 볼륨 `mysql_data`. 호스트 포트 미노출 |
+| mysql | mysql:8.4 | 볼륨 `mysql_data`. 호스트 포트 미노출. 저메모리 옵션(10.1): `performance-schema=OFF`, `skip-log-bin`, `innodb-buffer-pool-size=64M`, `max-connections=40` |
 
 Caddyfile:
 
@@ -598,7 +598,7 @@ Caddyfile:
 |---|---|
 | api | `python:3.12-slim`, uv 설치, `uv sync --frozen --no-dev`, 비root 사용자 |
 | web | `node:22-alpine`에서 빌드 후 `dist/`만 담은 `alpine` 이미지. 컨테이너 시작 시 볼륨으로 복사하고 종료 (별도 nginx 이미지 없음) |
-| 빌드 위치 | 두 이미지 모두 GitHub Actions에서 빌드한다. EC2(t3.small)에서는 빌드하지 않아 메모리 부족을 피한다 |
+| 빌드 위치 | 두 이미지 모두 GitHub Actions에서 빌드한다. EC2(t3.micro)에서는 빌드하지 않아 메모리 부족을 피한다 |
 | 헬스체크 | api `/api/health`, mysql `mysqladmin ping` |
 
 ### 9.4 환경 변수
@@ -628,12 +628,21 @@ Caddyfile:
 
 | 항목 | 선택 | 이유 |
 |---|---|---|
-| 컴퓨트 | EC2 t3.small (2 vCPU, 2GB), Ubuntu 24.04, 20GB gp3 | Compose 4개 컨테이너에 충분. 월 약 2~3만원 |
+| 컴퓨트 | EC2 t3.micro (2 vCPU, 1GB) + 스왑 2GB, Ubuntu 24.04, 20GB gp3, CPU 크레딧 standard | 아래 '메모리 예산' 참고. 서울 리전 월 약 $15(부가세 별도, IPv4 포함). 느려지면 중지 → t3.small로 타입 변경 → 시작(탄력적 IP라 주소 유지) |
 | 네트워크 | 탄력적 IP, 보안 그룹 80·443·22 전체 허용. 22는 SSH 키 인증만(Ubuntu AMI 기본값: 비밀번호 로그인 꺼짐) | 배포 워크플로가 GitHub 러너에서 SSH로 접속하는데 러너 IP가 매번 바뀌어 IP로 제한할 수 없다. 호스트 키 지문 고정(`EC2_HOST_FINGERPRINT`)으로 중간자 공격을 막는다 |
 | 도메인 | 저가 도메인 1개 구입 (가비아, Namecheap 등) 후 A 레코드를 탄력적 IP로. Route 53 호스팅 영역은 선택 | IP 주소 링크는 인상이 나쁘고 HTTPS 발급에 도메인이 필요 |
 | 파일 | S3 버킷 1개(비공개). EC2에 IAM 역할 부여(해당 버킷 `PutObject`, `GetObject`, `DeleteObject`. 사진 교체·첨부 삭제 때 이전 객체를 지운다) | 키 파일을 서버에 두지 않음 |
 | DB | EC2 안 MySQL 컨테이너 + 볼륨 | RDS는 비용과 세팅 시간 대비 이점 없음. 데모 데이터는 매일 초기화되므로 백업 불필요 |
 | 로그 | `docker compose logs`, json-file 드라이버 용량 제한 | |
+
+메모리 예산 (t3.micro, 사용 가능 약 910MB). 로컬에서 운영 이미지에 데모 4개 역할로 동시 요청 660건을 보낸 직후 측정:
+
+| 구성 | API | MySQL | 합계 |
+|---|---|---|---|
+| 기본값 (워커 2, MySQL 기본) | 264MB | 543MB | 807MB. OS·Docker(약 300MB)를 더하면 RAM 초과 |
+| 저메모리 설정 (워커 1, 위 MySQL 옵션) | 147MB | 195MB | 342MB. OS·Docker·Caddy를 더해도 약 650MB |
+
+스왑 2GB(`ec2-bootstrap.sh`, swappiness 10)는 상시 사용이 아니라 배포 순간의 급증(이미지 받기, DB 백업, 새 컨테이너 시작)을 받아내는 보험이다. 평소 스왑 사용이 수백 MB로 유지되거나 응답이 느려지면 t3.small로 올린다.
 
 ### 10.2 절차
 
@@ -713,7 +722,7 @@ PR과 `main` push마다 실행. 러너에 Python·Node를 설치하지 않고 �
 | 선택지 | 장점 | 단점 | 판단 |
 |---|---|---|---|
 | **GitHub Actions → GHCR → SSH 배포 (채택)** | 설정 파일 2개, 추가 비용 0, EC2에서 빌드 안 함, Actions·Packages·Deployments 탭에 이력이 남아 보여주기 좋음 | SSH 키 관리 필요 | 2주 범위에서 가장 적은 설정으로 "진짜 CD" |
-| EC2에서 `git pull && docker compose build` | 더 단순 | t3.small에서 React 빌드가 느리고 메모리 부족 가능, 빌드 실패가 운영에 영향 | 1차 배포 전 임시로만 |
+| EC2에서 `git pull && docker compose build` | 더 단순 | t3.micro에서 React 빌드가 느리고 메모리 부족 가능, 빌드 실패가 운영에 영향 | 1차 배포 전 임시로만 |
 | AWS CodePipeline + CodeDeploy | AWS 네이티브 | 설정 항목이 많고 IAM 역할·에이전트 세팅에 하루 이상 | 2주에는 과함 |
 | ECS Fargate + ECR | 운영 표준 | 비용과 세팅 시간, 이 규모에 불필요 | 확장 계획에만 기재 |
 | EC2에 self-hosted runner | 비밀 없이 로컬 배포 | runner 유지 관리, 보안 | 불필요 |
@@ -752,7 +761,7 @@ PR과 `main` push마다 실행. 러너에 Python·Node를 설치하지 않고 �
 
 | 항목 | 목표 |
 |---|---|
-| 응답 시간 | 조회 API p95 500ms 이내 (t3.small 기준) |
+| 응답 시간 | 조회 API p95 500ms 이내 (t3.micro 기준) |
 | 동시 사용자 | 수 명 (평가자) |
 | 가용성 | 이력서 제출 후 평가 기간 동안 상시 가동. 업타임 모니터 감시 |
 | 브라우저 | 최신 Chrome, Edge, Safari, Firefox. 데스크톱 1280px, 모바일 390px |
